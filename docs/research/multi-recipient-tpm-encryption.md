@@ -409,6 +409,29 @@ Because `cred-fuse` already includes a hardened, battle-tested RSA hardware adap
 
 ---
 
+### 4.5 Symmetric Cipher Evaluation: AES-256-GCM vs. ChaCha20-Poly1305 vs. AES-GCM-SIV
+
+During design evaluation, three AEAD candidates were analyzed for `CRED_ENV` v3 payload encryption:
+1. **AES-256-GCM (NIST SP 800-38D):** Hardware-accelerated on x86_64 (AES-NI / VAES) and aarch64 (ARMv8 Crypto).
+2. **ChaCha20-Poly1305 (RFC 8439):** ARX-based constant-time software cipher.
+3. **AES-256-GCM-SIV (RFC 8452):** Synthetic IV mode offering nonce-misuse resistance against broken RNGs.
+
+#### Evaluation & Trade-Off Analysis
+
+| Criteria | AES-256-GCM | ChaCha20-Poly1305 | AES-256-GCM-SIV |
+| :--- | :--- | :--- | :--- |
+| **Runtime Latency** | $\approx 10\ \mu\text{s}$ (hardware) | $\approx 40\ \mu\text{s}$ (software) | $\approx 20\ \mu\text{s}$ (2-pass hardware) |
+| **Dominant Bottleneck** | TPM hardware unwrap ($15\text{--}50\text{ ms}$) dwarfs symmetric cipher execution by $>500\times$. Symmetric runtime is $<0.05\%$ of total time regardless of cipher. |
+| **Entropy Context** | `cred-encrypt` runs on an administrative workstation with reliable hardware entropy (`/dev/urandom`), rendering synthetic nonce-misuse protection (SIV) redundant. |
+| **Side-Channel Safety** | Hardware AES instructions eliminate cache-timing side channels on target server hardware. |
+| **Implementation Stability** | Already implemented, hardened, and verified in `cred-fuse`. Zero code churn. |
+
+#### Decision
+**Retain AES-256-GCM:** 
+Because encryption occurs offline in a trusted workstation environment with strong entropy, and decryption latency is overwhelmingly dominated by TPM hardware I/O, switching symmetric ciphers introduces unnecessary churn without measurable security or operational benefit. Additionally, because the format version (`version == 3`) implicitly defines the entire cryptographic suite, a separate `cipher_suite` field in the header is redundant and dropped.
+
+---
+
 ## 5. Concrete Design Proposal: CRED_ENV v3 Multi-Recipient Format
 
 ### 5.1 Binary Header Specification
@@ -426,13 +449,12 @@ The `CRED_ENV` v3 format adheres to strict binary alignment rules:
 +--------+--------+------------------+------------------------------------+
 | 0      | 8 B    | magic            | ASCII "CRED_ENV"                   |
 | 8      | 8 B    | version          | uint64_t = 3 (Big-Endian)          |
-| 16     | 2 B    | cipher_suite     | uint16_t = 0x0001 (RSA-OAEP/GCM)   |
-| 18     | 2 B    | recipient_count  | uint16_t = N (1 <= N <= 256)       |
-| 20     | 4 B    | ciphertext_len   | uint32_t = Plaintext byte length   |
-| 24     | 12 B   | iv               | AES-GCM IV / HKDF Salt             |
-| 36     | 16 B   | tag              | AES-GCM 128-bit Authentication Tag |
+| 16     | 2 B    | recipient_count  | uint16_t = N (1 <= N <= 256)       |
+| 18     | 4 B    | ciphertext_len   | uint32_t = Plaintext byte length   |
+| 22     | 12 B   | iv               | AES-GCM IV / HKDF Salt             |
+| 34     | 16 B   | tag              | AES-GCM 128-bit Authentication Tag |
 +--------+--------+------------------+------------------------------------+
-| 52     | Var    | recipients[N]    | Array of Recipient Descriptors     |
+| 50     | N*288B | recipients[N]    | Array of Fixed 288-Byte Descriptors|
 |        |        |                  | (See Section 5.2)                  |
 +--------+--------+------------------+------------------------------------+
 | EndHdr | Var    | ciphertext       | AES-256-GCM Ciphertext Payload     |
@@ -442,20 +464,18 @@ The `CRED_ENV` v3 format adheres to strict binary alignment rules:
 #### C Header Definitions (`src/envelope.h`)
 
 ```c
-#define CRED_ENV_CIPHERSUITE_RSA_OAEP_AES256GCM 0x0001
 #define CRED_ENV_MAX_RECIPIENTS 256
 
-/* Fixed 52-byte header preceding the dynamic recipient array */
+/* Fixed 50-byte header preceding the dynamic recipient array */
 struct cred_env_v3_fixedhdr {
     struct cred_env_commonhdr common; /* 16 bytes: magic[8] + version[8] */
-    uint16_t cipher_suite;            /* big-endian: 0x0001 */
     uint16_t recipient_count;         /* big-endian: 1 to 256 */
     uint32_t ciphertext_len;          /* big-endian: length of encrypted body */
     uint8_t iv[CRED_ENV_IV_LEN];      /* 12 bytes */
     uint8_t tag[CRED_ENV_TAG_LEN];    /* 16 bytes */
 } __attribute__((packed));
-_Static_assert(sizeof(struct cred_env_v3_fixedhdr) == 52, 
-               "CRED_ENV v3 fixed header must be exactly 52 bytes");
+_Static_assert(sizeof(struct cred_env_v3_fixedhdr) == 50, 
+               "CRED_ENV v3 fixed header must be exactly 50 bytes");
 ```
 
 ---
@@ -498,7 +518,6 @@ To guarantee complete tamper-proofing, the encryption and decryption processes c
 +---------+--------------------+----------------------------------------------+
 | 8 B     | magic              | "CRED_ENV"                                   |
 | 8 B     | version            | 0x0000000000000003 (uint64_t BE)             |
-| 2 B     | cipher_suite       | 0x0001 (uint16_t BE)                         |
 | 2 B     | recipient_count    | N (uint16_t BE)                              |
 | 32 B    | recips_digest      | SHA-256(recipients[0] ... recipients[N-1])   |
 | 12 B    | iv                 | 12-byte IV from fixed header                 |
@@ -511,7 +530,7 @@ To guarantee complete tamper-proofing, the encryption and decryption processes c
 
 ```c
 static int format_credential_aad_v3(uint8_t *buf, size_t buf_sz, size_t *aad_len_out,
-                                    uint16_t cipher_suite, uint16_t recipient_count,
+                                    uint16_t recipient_count,
                                     const uint8_t recips_digest[32],
                                     const uint8_t iv[CRED_ENV_IV_LEN],
                                     uint32_t ciphertext_len,
@@ -530,18 +549,16 @@ static int format_credential_aad_v3(uint8_t *buf, size_t buf_sz, size_t *aad_len
     if (ret < 0 || (size_t)ret >= sizeof(path_buf)) return -ENAMETOOLONG;
 
     size_t path_len = strlen(path_buf);
-    size_t total_len = 8 + 8 + 2 + 2 + 32 + 12 + 4 + path_len;
+    size_t total_len = 8 + 8 + 2 + 32 + 12 + 4 + path_len;
     if (total_len > buf_sz) return -ENAMETOOLONG;
 
     uint64_t ver_be = htobe64(CRED_ENV_VERSION_3);
-    uint16_t cs_be  = htobe16(cipher_suite);
     uint16_t rc_be  = htobe16(recipient_count);
     uint32_t cl_be  = htobe32(ciphertext_len);
 
     uint8_t *p = buf;
     memcpy(p, CRED_ENV_MAGIC, 8);             p += 8;
     memcpy(p, &ver_be, sizeof(ver_be));       p += sizeof(ver_be);
-    memcpy(p, &cs_be, sizeof(cs_be));         p += sizeof(cs_be);
     memcpy(p, &rc_be, sizeof(rc_be));         p += sizeof(rc_be);
     memcpy(p, recips_digest, 32);             p += 32;
     memcpy(p, iv, CRED_ENV_IV_LEN);           p += CRED_ENV_IV_LEN;
@@ -559,11 +576,11 @@ static int format_credential_aad_v3(uint8_t *buf, size_t buf_sz, size_t *aad_len
 
 In `cred-fuse`, the FUSE filesystem driver dynamically computes the size of unencrypted files during `getattr` and `lookup` operations by calling `envelope_inspect_file(fd, raw_size, max_size)`.
 
-Because `CRED_ENV` v3 standardizes on fixed-size 288-byte RSA-2048 recipient descriptors, the overhead calculation is strictly linear and requires **zero loop iterations**:
+Because `CRED_ENV` v3 standardizes on fixed-size 288-byte RSA-2048 recipient descriptors and eliminates redundant ciphersuite fields, the overhead calculation is strictly linear and requires **zero loop iterations**:
 $$\text{Total Overhead}_{v3}(N) = \text{sizeof}(\text{struct cred\_env\_v3\_fixedhdr}) + (N \times \text{sizeof}(\text{struct cred\_env\_v3\_recipient}))$$
-$$\text{Total Overhead}_{v3}(N) = 52 + (N \times 288)\text{ bytes}$$
+$$\text{Total Overhead}_{v3}(N) = 50 + (N \times 288)\text{ bytes}$$
 
-$$\text{Plaintext Size} = \text{Raw File Size on Disk} - (52 + N \times 288)$$
+$$\text{Plaintext Size} = \text{Raw File Size on Disk} - (50 + N \times 288)$$
 
 Validation checks enforced during inspection:
 1. $\text{Raw File Size} > \text{Total Overhead}_{v3}(N)$.
@@ -594,13 +611,9 @@ ssize_t inspect_envelope_v3(const struct cred_env_hdr *hdr, size_t hdr_len,
     }
 
     const struct cred_env_v3_fixedhdr *fhdr = (const struct cred_env_v3_fixedhdr *)hdr;
-    uint16_t cipher_suite = be16toh(fhdr->cipher_suite);
     uint16_t recipient_count = be16toh(fhdr->recipient_count);
     uint32_t ciphertext_len = be32toh(fhdr->ciphertext_len);
 
-    if (cipher_suite != CRED_ENV_CIPHERSUITE_RSA_OAEP_AES256GCM) {
-        return -ENOPKG; /* Unsupported ciphersuite */
-    }
     if (recipient_count == 0 || recipient_count > CRED_ENV_MAX_RECIPIENTS) {
         return -EBADMSG;
     }
@@ -749,7 +762,6 @@ int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
     uint8_t aad[PATH_MAX + 128];
     size_t aad_len = 0;
     r = format_credential_aad_v3(aad, sizeof(aad), &aad_len,
-                                 CRED_ENV_CIPHERSUITE_RSA_OAEP_AES256GCM,
                                  ed.v3.recipient_count, recips_digest,
                                  ed.v3.iv, (uint32_t)ed.plaintext_len,
                                  rel_path, mode);
@@ -764,7 +776,7 @@ int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
 
     /* 5. Unwrap ephemeral secret via hardware TPM */
     struct decrypted_node eph_secret = { 0 };
-    r = tpm_unwrap(matched_rsa_ct, matched_rsa_len, label, &eph_secret);
+    r = tpm_unwrap(matched_rsa_ct, TPM2_RSA2048_KEY_BYTES, label, &eph_secret);
     OPENSSL_cleanse(label, sizeof(label));
     if (r < 0) {
         clean_decrypted_node(&eph_secret);
