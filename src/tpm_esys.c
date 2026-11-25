@@ -535,6 +535,30 @@ out_tcti:
     return ret_err;
 }
 
+int tpm_get_modulus_digest(uint8_t digest_out[32]) {
+    if (!digest_out) {
+        return -EINVAL;
+    }
+
+    pthread_mutex_lock(&pinned_key.lock);
+    if (pinned_key.modulus_len == 0) {
+        pthread_mutex_unlock(&pinned_key.lock);
+        if (tpm_check_health() != 0) {
+            return -ENODEV;
+        }
+        pthread_mutex_lock(&pinned_key.lock);
+        if (pinned_key.modulus_len == 0) {
+            pthread_mutex_unlock(&pinned_key.lock);
+            return -ENODEV;
+        }
+    }
+
+    unsigned int len = 0;
+    int r = (EVP_Digest(pinned_key.modulus, pinned_key.modulus_len, digest_out, &len, EVP_sha256(), NULL) == 1 && len == 32) ? 0 : -EIO;
+    pthread_mutex_unlock(&pinned_key.lock);
+    return r;
+}
+
 void tpm_cleanup(void) {
     pthread_mutex_lock(&pinned_key.lock);
     if (cached_tcti) {

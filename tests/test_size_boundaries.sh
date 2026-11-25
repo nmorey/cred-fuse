@@ -19,26 +19,26 @@ python3 -c "
 with open('${WORKDIR}/source/valid.enc', 'rb') as f:
     data = bytearray(f.read())
 
-# 1. Header-only (zero payload bytes: 46 + 256 = 302 bytes)
+# 1. Header-only (zero payload bytes: 50 + 288 = 338 bytes)
 with open('${WORKDIR}/source/zero.enc', 'wb') as f:
-    f.write(data[:302])
+    f.write(data[:338])
 
-# 2. Truncated header (< 18 bytes)
+# 2. Truncated header (< 50 bytes)
 with open('${WORKDIR}/source/short_hdr.enc', 'wb') as f:
-    f.write(data[:10])
+    f.write(data[:20])
 
-# 3. Truncated envelope (< 302 bytes)
+# 3. Truncated envelope (< 338 bytes)
 with open('${WORKDIR}/source/short_env.enc', 'wb') as f:
-    f.write(data[:200])
+    f.write(data[:250])
 
-# 4. Invalid rsa_ct_len in header (e.g. 128 instead of 256/512)
-bad_len = bytearray(data)
-bad_len[16] = 0
-bad_len[17] = 128
-with open('${WORKDIR}/source/bad_keylen.enc', 'wb') as f:
-    f.write(bad_len)
+# 4. Invalid recipient count in header (e.g. 0 instead of 1..256)
+bad_rc = bytearray(data)
+bad_rc[16] = 0
+bad_rc[17] = 0
+with open('${WORKDIR}/source/bad_rc.enc', 'wb') as f:
+    f.write(bad_rc)
 "
-chmod 644 "${WORKDIR}/source/zero.enc" "${WORKDIR}/source/short_hdr.enc" "${WORKDIR}/source/short_env.enc" "${WORKDIR}/source/bad_keylen.enc"
+chmod 644 "${WORKDIR}/source/zero.enc" "${WORKDIR}/source/short_hdr.enc" "${WORKDIR}/source/short_env.enc" "${WORKDIR}/source/bad_rc.enc"
 
 # Start standard FUSE mount
 start_fuse "${FUSE_EXE}"
@@ -72,9 +72,9 @@ if [ -e "${WORKDIR}/credentials/short_env.enc" ] || cat "${WORKDIR}/credentials/
 fi
 echo "TEST: CRED_ENV boundary (truncated envelope): Success"
 
-echo "Testing CRED_ENV boundary (invalid rsa_ct_len)..."
-if [ -e "${WORKDIR}/credentials/bad_keylen.enc" ] || cat "${WORKDIR}/credentials/bad_keylen.enc" 2>/dev/null; then
-    echo "ERROR: Invalid rsa_ct_len envelope did not fail"
+echo "Testing CRED_ENV boundary (invalid recipient count)..."
+if [ -e "${WORKDIR}/credentials/bad_rc.enc" ] || cat "${WORKDIR}/credentials/bad_rc.enc" 2>/dev/null; then
+    echo "ERROR: Invalid recipient count envelope did not fail"
     exit 1
 fi
-echo "TEST: CRED_ENV boundary (invalid rsa_ct_len): Success"
+echo "TEST: CRED_ENV boundary (invalid recipient count): Success"

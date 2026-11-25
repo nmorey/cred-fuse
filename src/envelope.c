@@ -29,6 +29,11 @@ __attribute__((weak)) int tpm_unwrap(const uint8_t *in_data, size_t in_len,
     return -ENOSYS;
 }
 
+__attribute__((weak)) int tpm_get_modulus_digest(uint8_t digest_out[32]) {
+    (void)digest_out;
+    return -ENOSYS;
+}
+
 int validate_relative_path(const char *rel_path, const char **clean_path_out) {
     if (!rel_path) {
         return -EINVAL;
@@ -171,18 +176,21 @@ ssize_t inspect_envelope_common_v1_v2(const struct cred_env_hdr *hdr, size_t hdr
 const inspect_envelope_fn envelope_inspectors[_CRED_ENV_VERSION_MAX] = {
     [CRED_ENV_VERSION_1] = inspect_envelope_v1,
     [CRED_ENV_VERSION_2] = inspect_envelope_v2,
+    [CRED_ENV_VERSION_3] = inspect_envelope_v3,
 };
 
 const decrypt_envelope_fn envelope_decryptors[_CRED_ENV_VERSION_MAX] = {
     [CRED_ENV_VERSION_1] = decrypt_envelope_v1,
     [CRED_ENV_VERSION_2] = decrypt_envelope_v2,
+    [CRED_ENV_VERSION_3] = decrypt_envelope_v3,
 };
 
 const encrypt_envelope_fn envelope_encryptors[_CRED_ENV_VERSION_MAX] = {
 #ifdef CRED_FUSE_TESTING
     [CRED_ENV_VERSION_1] = encrypt_envelope_v1,
-#endif
     [CRED_ENV_VERSION_2] = encrypt_envelope_v2,
+#endif
+    [CRED_ENV_VERSION_3] = encrypt_envelope_v3,
 };
 
 int parse_octal_mode(const char *mode_str, mode_t *mode_out) {

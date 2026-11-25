@@ -35,12 +35,13 @@ int mlockall_active = 0;
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s -k <pubkey> -p <rel_path> -m <octal_mode> [-i <in_file>] [-o <out_file>]\n"
+            "Usage: %s -k <pubkey> [-k <pubkey2> ...] -p <rel_path> -m <octal_mode> [-i <in_file>] [-o <out_file>]\n"
             "\n"
-            "Encrypts a credential into a CRED_ENV v1 hybrid envelope bound to its FUSE path and mode.\n"
+            "Encrypts a credential into a CRED_ENV v3 hybrid envelope bound to its FUSE path and mode.\n"
+            "Supports multi-recipient encryption when multiple -k arguments are specified.\n"
             "\n"
             "Required arguments:\n"
-            "  -k, --pubkey <path>     RSA-2048/4096 public key file (PEM or TSS2 TPM2B_PUBLIC)\n"
+            "  -k, --pubkey <path>     RSA-2048 public key file (PEM or TSS2 TPM2B_PUBLIC). May be repeated.\n"
             "  -p, --path <rel_path>   Relative path in the mounted FUSE filesystem\n"
             "  -m, --mode <octal_mode> Target permissions in octal (e.g. 0600, 0400) bound into cryptographic AAD\n"
             "                          (output file created with 0600 unless --set-mode is passed)\n"
@@ -109,7 +110,8 @@ int main(int argc, char *argv[]) {
 
     init_secure_mem();
 
-    const char *pubkey_path = NULL;
+    const char *pubkey_paths[CRED_ENV_MAX_RECIPIENTS];
+    size_t num_pubkeys = 0;
     const char *rel_path = NULL;
     const char *mode_str = NULL;
     const char *in_path = NULL;
@@ -134,7 +136,13 @@ int main(int argc, char *argv[]) {
     int opt;
     while ((opt = getopt_long(argc, argv, "k:p:m:si:o:V:h", long_opts, NULL)) != -1) {
         switch (opt) {
-            case 'k': pubkey_path = optarg; break;
+            case 'k':
+                if (num_pubkeys >= CRED_ENV_MAX_RECIPIENTS) {
+                    fprintf(stderr, "Error: Too many public keys (maximum is %d).\n", CRED_ENV_MAX_RECIPIENTS);
+                    return 1;
+                }
+                pubkey_paths[num_pubkeys++] = optarg;
+                break;
             case 'p': rel_path = optarg; break;
             case 'm': mode_str = optarg; break;
             case 's': set_mode = 1; break;
@@ -154,7 +162,7 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (!pubkey_path || !rel_path || !mode_str || optind < argc) {
+    if (num_pubkeys == 0 || !rel_path || !mode_str || optind < argc) {
         fprintf(stderr, "Error: --pubkey (-k), --path (-p), and --mode (-m) are required.\n");
         print_usage(argv[0]);
         return 1;
@@ -170,17 +178,30 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    EVP_PKEY *pkey = load_rsa_pubkey_evp(pubkey_path, 0, NULL, NULL);
-    if (!pkey) {
-        fprintf(stderr, "Error: Failed to load valid RSA-2048/4096 public key from '%s'.\n", pubkey_path);
-        return 1;
-    }
+    EVP_PKEY *pkeys[CRED_ENV_MAX_RECIPIENTS] = {0};
+    for (size_t i = 0; i < num_pubkeys; i++) {
+        pkeys[i] = load_rsa_pubkey_evp(pubkey_paths[i], 0, NULL, NULL);
+        if (!pkeys[i]) {
+            fprintf(stderr, "Error: Failed to load valid RSA public key from '%s'.\n", pubkey_paths[i]);
+            for (size_t j = 0; j < i; j++) if (pkeys[j]) EVP_PKEY_free(pkeys[j]);
+            return 1;
+        }
 
-    size_t rsa_mod_bytes = (size_t)EVP_PKEY_get_size(pkey);
-    if (rsa_mod_bytes != TPM2_RSA2048_KEY_BYTES && rsa_mod_bytes != TPM2_RSA4096_KEY_BYTES) {
-        fprintf(stderr, "Error: RSA public key %s must be 2048 or 4096 bits.\n", pubkey_path);
-        EVP_PKEY_free(pkey);
-        return 1;
+        size_t rsa_mod_bytes = (size_t)EVP_PKEY_get_size(pkeys[i]);
+        if (format_version == CRED_ENV_VERSION_3) {
+            if (rsa_mod_bytes != TPM2_RSA2048_KEY_BYTES) {
+                fprintf(stderr, "Error: CRED_ENV v3 requires 2048-bit RSA keys (%s has %zu bits).\n",
+                        pubkey_paths[i], rsa_mod_bytes * 8);
+                for (size_t j = 0; j <= i; j++) if (pkeys[j]) EVP_PKEY_free(pkeys[j]);
+                return 1;
+            }
+        } else {
+            if (rsa_mod_bytes != TPM2_RSA2048_KEY_BYTES && rsa_mod_bytes != TPM2_RSA4096_KEY_BYTES) {
+                fprintf(stderr, "Error: RSA public key %s must be 2048 or 4096 bits.\n", pubkey_paths[i]);
+                for (size_t j = 0; j <= i; j++) if (pkeys[j]) EVP_PKEY_free(pkeys[j]);
+                return 1;
+            }
+        }
     }
 
     int ret = 1;
@@ -215,15 +236,20 @@ int main(int argc, char *argv[]) {
         goto cleanup;
     }
 
-    if (format_version <= CRED_ENV_VERSION_INVALID ||
-        format_version >= _CRED_ENV_VERSION_MAX ||
-        !envelope_encryptors[format_version]) {
-        fprintf(stderr, "Error: Unsupported format version %llu\n", (unsigned long long)format_version);
-        goto cleanup;
-    }
-
-    int enc_res = envelope_encryptors[format_version](pkey, rel_path, mode, pt_buf, pt_len,
+    int enc_res = -1;
+    if (format_version == CRED_ENV_VERSION_3) {
+        enc_res = encrypt_envelope_v3_multi(num_pubkeys, pkeys, rel_path, mode, pt_buf, pt_len,
+                                            &envelope_buf, &envelope_len);
+    } else {
+        if (format_version <= CRED_ENV_VERSION_INVALID ||
+            format_version >= _CRED_ENV_VERSION_MAX ||
+            !envelope_encryptors[format_version]) {
+            fprintf(stderr, "Error: Unsupported format version %llu\n", (unsigned long long)format_version);
+            goto cleanup;
+        }
+        enc_res = envelope_encryptors[format_version](pkeys[0], rel_path, mode, pt_buf, pt_len,
                                                       &envelope_buf, &envelope_len);
+    }
     if (enc_res < 0) {
         fprintf(stderr, "Error: Envelope encryption failed.\n");
         goto cleanup;
@@ -292,7 +318,11 @@ cleanup:
         OPENSSL_cleanse(pt_buf, MAX_ALLOWED_FILE_SIZE + 1);
         free_munlock(pt_buf, MAX_ALLOWED_FILE_SIZE + 1);
     }
-    if (pkey) EVP_PKEY_free(pkey);
+    for (size_t i = 0; i < num_pubkeys; i++) {
+        if (pkeys[i]) {
+            EVP_PKEY_free(pkeys[i]);
+        }
+    }
     if (in_path && in_fd >= 0) close(in_fd);
     if (out_fd >= 0 && out_fd != STDOUT_FILENO) close(out_fd);
     if (tmp_out_path[0] != '\0') {

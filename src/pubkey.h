@@ -17,4 +17,10 @@
 EVP_PKEY *load_rsa_pubkey_evp(const char *path, int require_secure_perms,
                               size_t *modulus_len_out, uint8_t modulus_out[TPM2_RSA4096_KEY_BYTES]);
 
+/*
+ * Extract the SHA-256 fingerprint of an RSA-2048 public key modulus.
+ * Returns 0 on success, or negative errno on error.
+ */
+int get_rsa_pubkey_modulus_digest(EVP_PKEY *pkey, uint8_t digest_out[32]);
+
 #endif /* CRED_FUSE_PUBKEY_H */

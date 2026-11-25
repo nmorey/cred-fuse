@@ -113,6 +113,7 @@ else()
         test_inode_eviction
         test_tcti_validation
         test_lockout
+        test_multi_recipient
     )
 
     add_executable(test_envelope_inspect tests/test_envelope_inspect.c src/secure_mem.c src/pubkey.c ${ENVELOPE_SOURCES})

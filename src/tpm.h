@@ -29,6 +29,13 @@ int tpm_unwrap(const uint8_t *in_data, size_t in_len,
                struct decrypted_node *out);
 
 /*
+ * Retrieve the SHA-256 fingerprint of the pinned host TPM RSA public modulus.
+ * Populates digest_out with 32 bytes.
+ * Returns 0 on success, or negative errno on error.
+ */
+int tpm_get_modulus_digest(uint8_t digest_out[32]);
+
+/*
  * Validates a TCTI configuration string against allowed schemes and paths.
  * Returns 1 if valid, 0 if invalid.
  */

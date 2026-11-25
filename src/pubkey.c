@@ -176,3 +176,29 @@ EVP_PKEY *load_rsa_pubkey_evp(const char *path, int require_secure_perms,
     fprintf(stderr, "Error: Public key %s is neither a valid RSA PEM nor TPM2B_PUBLIC file.\n", path);
     return NULL;
 }
+
+int get_rsa_pubkey_modulus_digest(EVP_PKEY *pkey, uint8_t digest_out[32]) {
+    if (!pkey || !digest_out) {
+        return -EINVAL;
+    }
+
+    BIGNUM *bn_n = NULL;
+    if (EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_RSA_N, &bn_n) != 1 || !bn_n) {
+        return -EINVAL;
+    }
+
+    int n_bytes = BN_num_bytes(bn_n);
+    if (n_bytes != TPM2_RSA2048_KEY_BYTES) {
+        BN_free(bn_n);
+        return -EMSGSIZE;
+    }
+
+    uint8_t mod_buf[TPM2_RSA2048_KEY_BYTES];
+    BN_bn2bin(bn_n, mod_buf);
+    BN_free(bn_n);
+
+    unsigned int dlen = 0;
+    int r = (EVP_Digest(mod_buf, sizeof(mod_buf), digest_out, &dlen, EVP_sha256(), NULL) == 1 && dlen == 32) ? 0 : -EIO;
+    OPENSSL_cleanse(mod_buf, sizeof(mod_buf));
+    return r;
+}

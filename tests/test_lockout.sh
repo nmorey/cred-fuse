@@ -12,7 +12,7 @@ NV_INDEX="0x1500020"
 
 # Cleanup trap to ensure NV index is removed and lockout cleared
 cleanup_nv() {
-    tpm2_dictionaryattackcmd -c -T "$TCTI_ARG" >/dev/null 2>&1 || true
+    tpm2_dictionarylockout -c -T "$TCTI_ARG" >/dev/null 2>&1 || true
     tpm2_nvundefine -Q "$NV_INDEX" -C o -T "$TCTI_ARG" >/dev/null 2>&1 || true
 }
 trap cleanup_nv EXIT

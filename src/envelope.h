@@ -15,13 +15,15 @@ enum cred_env_version {
     CRED_ENV_VERSION_INVALID = 0,
     CRED_ENV_VERSION_1       = 1,
     CRED_ENV_VERSION_2       = 2,
+    CRED_ENV_VERSION_3       = 3,
     _CRED_ENV_VERSION_MAX,
 };
 
-#define CRED_ENV_CUR_VERSION CRED_ENV_VERSION_2
+#define CRED_ENV_CUR_VERSION CRED_ENV_VERSION_3
 
 #define CRED_ENV_IV_LEN 12
 #define CRED_ENV_TAG_LEN 16
+#define CRED_ENV_MAX_RECIPIENTS 256
 
 /* 1. Common 16-byte fixed prefix across all envelope versions */
 struct cred_env_commonhdr {
@@ -55,13 +57,32 @@ typedef struct cred_env_v1_hdr {
 
 typedef cred_env_v1_hdr cred_env_v2_hdr;
 
+/* Version 3 multi-recipient descriptors */
+struct cred_env_v3_recipient {
+    uint8_t key_id[32];                     /* SHA-256 fingerprint of target RSA-2048 modulus */
+    uint8_t rsa_ct[TPM2_RSA2048_KEY_BYTES]; /* 256 bytes RSA-OAEP ciphertext */
+} __attribute__((packed));
+_Static_assert(sizeof(struct cred_env_v3_recipient) == 288, "Recipient descriptor must be 288 bytes");
+
+/* Version 3 fixed header extension preceding recipient array */
+typedef struct cred_env_v3_hdr {
+    uint16_t recipient_count;         /* big-endian: 1 to 256 */
+    uint32_t ciphertext_len;          /* big-endian: length of encrypted body */
+    uint8_t iv[CRED_ENV_IV_LEN];      /* 12 bytes */
+    uint8_t tag[CRED_ENV_TAG_LEN];    /* 16 bytes */
+} __attribute__((packed)) cred_env_v3_hdr;
+_Static_assert(sizeof(cred_env_v3_hdr) == 34, "v3 header extension must be 34 bytes");
+
+#define CRED_ENV_V3_FIXED_HDR_SIZE (sizeof(struct cred_env_commonhdr) + sizeof(cred_env_v3_hdr))
+_Static_assert(CRED_ENV_V3_FIXED_HDR_SIZE == 50, "v3 fixed header size must be 50 bytes");
+
 /* 3. Combined envelope header with tagged union */
 struct cred_env_hdr {
     struct cred_env_commonhdr common;
     union {
         cred_env_v1_hdr v1;
         cred_env_v2_hdr v2;
-        /* Future: cred_env_v3_hdr v3; */
+        cred_env_v3_hdr v3;
     };
 } __attribute__((packed));
 
@@ -78,13 +99,23 @@ typedef struct env_data_v1 {
 
 typedef env_data_v1 env_data_v2;
 
+typedef struct env_data_v3 {
+    uint16_t recipient_count;
+    uint32_t ciphertext_len;
+    size_t overhead;
+    const uint8_t *iv;
+    const uint8_t *tag;
+    const struct cred_env_v3_recipient *recipients;
+    const uint8_t *ciphertext;
+} env_data_v3;
+
 struct env_data {
     uint64_t version;
     size_t plaintext_len;
     union {
         env_data_v1 v1;
         env_data_v2 v2;
-        /* Future: env_data_v3 v3; */
+        env_data_v3 v3;
     };
 };
 
@@ -178,5 +209,20 @@ int decrypt_envelope_v2(const uint8_t *enc_data, size_t enc_len,
 int encrypt_envelope_v2(EVP_PKEY *pkey, const char *rel_path, mode_t mode,
                         const uint8_t *plaintext, size_t pt_len,
                         uint8_t **out_buf, size_t *out_len);
+
+/* Version 3 Envelope Handlers */
+ssize_t inspect_envelope_v3(const struct cred_env_hdr *hdr, size_t hdr_len,
+                            off_t raw_size, size_t max_size,
+                            struct env_data *out);
+int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
+                        const char *rel_path, mode_t mode,
+                        struct decrypted_node *out);
+int encrypt_envelope_v3(EVP_PKEY *pkey, const char *rel_path, mode_t mode,
+                        const uint8_t *plaintext, size_t pt_len,
+                        uint8_t **out_buf, size_t *out_len);
+int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
+                              const char *rel_path, mode_t mode,
+                              const uint8_t *plaintext, size_t pt_len,
+                              uint8_t **out_buf, size_t *out_len);
 
 #endif /* CRED_FUSE_ENVELOPE_H */
