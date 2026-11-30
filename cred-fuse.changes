@@ -1,4 +1,53 @@
 -------------------------------------------------------------------
+Mon Nov 30 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
+
+- Release 4.0
+  - Cryptographic & Envelope Overhaul (CRED_ENV v3):
+    - Migrate to CRED_ENV v3 format based on pure ECC NIST P-256 and
+      hardware TPM ECDH_ZGen (Esys_ECDH_ZGen)
+    - Implement multi-recipient envelope encryption allowing a credential
+      to be encrypted once for up to 256 recipient hosts
+    - Bind recipient public key material (key_id and ephemeral public key)
+      into canonical AAD and HKDF KEK derivation context
+    - Drop legacy v1 and v2 envelope formats in favor of unified v3
+  - Privilege Separation & Process Confinement:
+    - Drop worker process UID to unprivileged user (cred-fuse, falling back
+      to nobody) while preserving CAP_DAC_READ_SEARCH and CAP_AUDIT_WRITE
+      across the transition using PR_SET_KEEPCAPS
+    - Lock SECBIT_NOROOT securebits in worker process
+    - Provide systemd sysusers configuration (cred-fuse-sysusers.conf) to
+      provision cred-fuse user in tss group
+    - Re-assert PR_SET_DUMPABLE=0 after capability drop in supervisor
+    - Eliminate supervisor signal-forward race by blocking termination
+      signals around fork until handlers are installed
+    - Explicitly call tpm_cleanup() on all worker exit paths before _exit()
+    - Sanitize process environment at startup via clearenv() across
+      mount.cred-fuse, cred-decrypt, and cred-encrypt
+  - TPM Subsystem & TCTI Hardening:
+    - Configure explicit 5-second timeout on ESYS contexts via
+      Esys_SetTimeout to prevent indefinite blocking
+    - Map timeout and transient TSS2 return codes to ETIMEDOUT and EAGAIN
+    - Restrict AES-128 transport parameter encryption fallback strictly to
+      genuine algorithm non-support error codes
+    - Restrict tabrmd TCTI backend strictly to system bus (bus_type=system)
+      with standard well-known bus name prefix
+    - Require exactly one NIST P-256 public key in PEM public key files,
+      rejecting multi-key bundles
+  - CLI Tools Enhancement:
+    - Add offline -I/--inspect mode to cred-decrypt to inspect envelope
+      headers, payload sizes, and recipient key IDs without TPM access
+    - Make public key pinning (-k/--pubkey) mandatory in cred-decrypt
+  - Filesystem & Option Hardening:
+    - Enforce maximum upper bound ceiling (65536) on max_open_files
+    - Add O_NOCTTY to openat2 open_how flags
+    - Provide an example hardened systemd mount unit (examples/credentials.mount)
+  - Build & Testing Hardening:
+    - Decouple insecure swtpm test macros from generic BUILD_TESTING into
+      CRED_FUSE_INSECURE_TEST_BUILD
+    - Add compiler warnings and runtime syslog/stderr security banners when
+      insecure test macros are enabled
+
+-------------------------------------------------------------------
 Mon Nov 16 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
 
 - Release 3.0
