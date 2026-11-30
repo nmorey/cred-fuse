@@ -294,7 +294,8 @@ int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
         return -EIO;
     }
     for (uint16_t i = 0; i < ed.v3.recipient_count; i++) {
-        if (EVP_DigestUpdate(mctx, ed.v3.recipients[i].key_id, 32) != 1) {
+        /* Digest both key_id (32B) and ephemeral_pubkey (64B) into AAD */
+        if (EVP_DigestUpdate(mctx, &ed.v3.recipients[i], 96) != 1) {
             EVP_MD_CTX_free(mctx);
             return -EIO;
         }
@@ -425,56 +426,22 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
 
     EVP_CIPHER_CTX *cctx = NULL;
     int ret = -EIO;
+    uint8_t z_array[CRED_ENV_MAX_RECIPIENTS][32];
+    memset(z_array, 0, sizeof(z_array));
 
     if (RAND_bytes(eph_secret, sizeof(eph_secret)) != 1 || RAND_bytes(hdr->v3.iv, CRED_ENV_IV_LEN) != 1) {
         ret = -EIO;
         goto out;
     }
 
+    /* 1. Generate key_ids, ephemeral keypairs, and ECDH shared secrets for each recipient */
     for (size_t i = 0; i < num_recipients; i++) {
         int r = get_ecc_pubkey_key_id(pkeys[i], recips[i].key_id);
         if (r < 0) {
             ret = r;
             goto out;
         }
-    }
 
-    EVP_MD_CTX *mctx = EVP_MD_CTX_new();
-    if (!mctx || EVP_DigestInit_ex(mctx, EVP_sha256(), NULL) != 1) {
-        if (mctx) EVP_MD_CTX_free(mctx);
-        ret = -EIO;
-        goto out;
-    }
-    for (size_t i = 0; i < num_recipients; i++) {
-        if (EVP_DigestUpdate(mctx, recips[i].key_id, 32) != 1) {
-            EVP_MD_CTX_free(mctx);
-            ret = -EIO;
-            goto out;
-        }
-    }
-    unsigned int dlen = 0;
-    if (EVP_DigestFinal_ex(mctx, recips_digest, &dlen) != 1 || dlen != 32) {
-        EVP_MD_CTX_free(mctx);
-        ret = -EIO;
-        goto out;
-    }
-    EVP_MD_CTX_free(mctx);
-
-    if (format_credential_aad_v3(aad, sizeof(aad), &aad_len, (uint16_t)num_recipients,
-                                recips_digest, hdr->v3.iv, (uint32_t)pt_len,
-                                rel_path, mode) < 0) {
-        ret = -EINVAL;
-        goto out;
-    }
-
-    unsigned int aadh_len = 0;
-    if (EVP_Digest(aad, aad_len, aad_hash, &aadh_len, EVP_sha256(), NULL) != 1 || aadh_len != 32) {
-        ret = -EIO;
-        goto out;
-    }
-
-    /* For each recipient, generate an independent ephemeral keypair and wrap eph_secret */
-    for (size_t i = 0; i < num_recipients; i++) {
         EVP_PKEY *eph_key = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256");
         if (!eph_key) {
             ret = -EIO;
@@ -499,9 +466,8 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
             goto out;
         }
 
-        uint8_t z[32];
-        size_t z_len = sizeof(z);
-        if (EVP_PKEY_derive(dctx, z, &z_len) != 1 || z_len != 32) {
+        size_t z_len = 32;
+        if (EVP_PKEY_derive(dctx, z_array[i], &z_len) != 1 || z_len != 32) {
             EVP_PKEY_CTX_free(dctx);
             EVP_PKEY_free(eph_key);
             ret = -EIO;
@@ -509,14 +475,52 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
         }
         EVP_PKEY_CTX_free(dctx);
         EVP_PKEY_free(eph_key);
+    }
 
-        uint8_t kek[32];
-        if (derive_hkdf_kek_v3(z, sizeof(z), hdr->v3.iv, CRED_ENV_IV_LEN, aad_hash, sizeof(aad_hash), kek) < 0) {
-            OPENSSL_cleanse(z, sizeof(z));
+    /* 2. Compute recips_digest over (key_id || ephemeral_pubkey) for all recipients */
+    EVP_MD_CTX *mctx = EVP_MD_CTX_new();
+    if (!mctx || EVP_DigestInit_ex(mctx, EVP_sha256(), NULL) != 1) {
+        if (mctx) EVP_MD_CTX_free(mctx);
+        ret = -EIO;
+        goto out;
+    }
+    for (size_t i = 0; i < num_recipients; i++) {
+        if (EVP_DigestUpdate(mctx, &recips[i], 96) != 1) {
+            EVP_MD_CTX_free(mctx);
             ret = -EIO;
             goto out;
         }
-        OPENSSL_cleanse(z, sizeof(z));
+    }
+    unsigned int dlen = 0;
+    if (EVP_DigestFinal_ex(mctx, recips_digest, &dlen) != 1 || dlen != 32) {
+        EVP_MD_CTX_free(mctx);
+        ret = -EIO;
+        goto out;
+    }
+    EVP_MD_CTX_free(mctx);
+
+    /* 3. Format canonical AAD and compute AAD digest */
+    if (format_credential_aad_v3(aad, sizeof(aad), &aad_len, (uint16_t)num_recipients,
+                                recips_digest, hdr->v3.iv, (uint32_t)pt_len,
+                                rel_path, mode) < 0) {
+        ret = -EINVAL;
+        goto out;
+    }
+
+    unsigned int aadh_len = 0;
+    if (EVP_Digest(aad, aad_len, aad_hash, &aadh_len, EVP_sha256(), NULL) != 1 || aadh_len != 32) {
+        ret = -EIO;
+        goto out;
+    }
+
+    /* 4. Derive KEK and wrap eph_secret for each recipient */
+    for (size_t i = 0; i < num_recipients; i++) {
+        uint8_t kek[32];
+        if (derive_hkdf_kek_v3(z_array[i], sizeof(z_array[i]), hdr->v3.iv, CRED_ENV_IV_LEN, aad_hash, sizeof(aad_hash), kek) < 0) {
+            OPENSSL_cleanse(kek, sizeof(kek));
+            ret = -EIO;
+            goto out;
+        }
 
         if (wrap_key_aes256(kek, eph_secret, recips[i].wrapped_secret) < 0) {
             OPENSSL_cleanse(kek, sizeof(kek));
@@ -562,6 +566,7 @@ out:
         free(envelope);
     }
     OPENSSL_cleanse(eph_secret, sizeof(eph_secret));
+    OPENSSL_cleanse(z_array, sizeof(z_array));
     OPENSSL_cleanse(aes_key, sizeof(aes_key));
     OPENSSL_cleanse(aad, sizeof(aad));
     OPENSSL_cleanse(aad_hash, sizeof(aad_hash));
