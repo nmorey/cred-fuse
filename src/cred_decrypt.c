@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <inttypes.h>
+#include <endian.h>
 #include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -27,21 +29,24 @@ int mlockall_active = 0;
 static void print_usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s -c <tpm_handle> -p <rel_path> -m <octal_mode> -k <tpm_pubkey> [-T <tcti>] [-i <in_file>] [-o <out_file>]\n"
+            "       %s -I [-i <in_file> | <in_file>] [-k <tpm_pubkey>]\n"
             "\n"
-            "Decrypts a CRED_ENV v3 hybrid envelope using a TPM 2.0 persistent ECC key.\n"
+            "Decrypts a CRED_ENV v3 hybrid envelope using a TPM 2.0 persistent ECC key,\n"
+            "or inspects envelope metadata and recipients without decrypting.\n"
             "\n"
-            "Required arguments:\n"
+            "Required arguments for decryption:\n"
             "  -c, --handle <handle>   Persistent TPM 2.0 handle in hex (0x81000000 - 0x81FFFFFF)\n"
             "  -p, --path <rel_path>   Relative path in the mounted FUSE filesystem\n"
             "  -m, --mode <octal_mode> File permissions in octal (e.g. 0600, 0400, 0640)\n"
             "  -k, --pubkey <path>     Pinned TPM ECC public key file (PEM or TSS2 TPM2B_PUBLIC)\n"
             "\n"
             "Optional arguments:\n"
+            "  -I, --inspect           Inspect envelope header and recipient list without decrypting\n"
             "  -T, --tcti <tcti>       TCTI configuration string (default: device:/dev/tpmrm0)\n"
             "  -i, --input <path>      Input encrypted file (default: stdin)\n"
             "  -o, --output <path>     Output plaintext file (default: stdout)\n"
             "  -h, --help              Show this help message\n",
-            prog);
+            prog, prog);
 }
 
 static int read_all_stream(int fd, uint8_t **buf_out, size_t *len_out, size_t max_bytes) {
@@ -109,21 +114,23 @@ int main(int argc, char *argv[]) {
     const char *tcti_str = NULL;
     const char *in_path = NULL;
     const char *out_path = NULL;
+    int do_inspect = 0;
 
     static const struct option long_opts[] = {
-        {"handle", required_argument, NULL, 'c'},
-        {"path",   required_argument, NULL, 'p'},
-        {"mode",   required_argument, NULL, 'm'},
-        {"pubkey", required_argument, NULL, 'k'},
-        {"tcti",   required_argument, NULL, 'T'},
-        {"input",  required_argument, NULL, 'i'},
-        {"output", required_argument, NULL, 'o'},
-        {"help",   no_argument,       NULL, 'h'},
+        {"handle",  required_argument, NULL, 'c'},
+        {"path",    required_argument, NULL, 'p'},
+        {"mode",    required_argument, NULL, 'm'},
+        {"pubkey",  required_argument, NULL, 'k'},
+        {"tcti",    required_argument, NULL, 'T'},
+        {"input",   required_argument, NULL, 'i'},
+        {"output",  required_argument, NULL, 'o'},
+        {"inspect", no_argument,       NULL, 'I'},
+        {"help",    no_argument,       NULL, 'h'},
         {NULL, 0, NULL, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "c:p:m:k:T:i:o:h", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "c:p:m:k:T:i:o:Ih", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'c': handle_str = optarg; break;
             case 'p': rel_path = optarg; break;
@@ -132,6 +139,7 @@ int main(int argc, char *argv[]) {
             case 'T': tcti_str = optarg; break;
             case 'i': in_path = optarg; break;
             case 'o': out_path = optarg; break;
+            case 'I': do_inspect = 1; break;
             case 'h':
                 print_usage(argv[0]);
                 return 0;
@@ -139,6 +147,109 @@ int main(int argc, char *argv[]) {
                 print_usage(argv[0]);
                 return 1;
         }
+    }
+
+    if (do_inspect) {
+        if (!in_path && optind < argc) {
+            in_path = argv[optind];
+        }
+        int in_fd = STDIN_FILENO;
+        if (in_path) {
+            in_fd = open(in_path, O_RDONLY | O_CLOEXEC);
+            if (in_fd < 0) {
+                fprintf(stderr, "Error: Cannot open input file '%s': %s\n", in_path, strerror(errno));
+                return 1;
+            }
+        }
+        uint8_t *enc_buf = NULL;
+        size_t enc_len = 0;
+        size_t max_enc_size = (size_t)MAX_ALLOWED_FILE_SIZE + sizeof(struct cred_env_hdr) +
+                              (CRED_ENV_MAX_RECIPIENTS * sizeof(struct cred_env_v3_recipient));
+        int read_res = read_all_stream(in_fd, &enc_buf, &enc_len, max_enc_size);
+        if (in_path) {
+            close(in_fd);
+        }
+        if (read_res < 0) {
+            fprintf(stderr, "Error: Failed to read envelope: %s\n", strerror(-read_res));
+            return 1;
+        }
+
+        if (enc_len < CRED_ENV_V3_FIXED_HDR_SIZE) {
+            fprintf(stderr, "Error: File too small to be a valid CRED_ENV envelope (%zu bytes)\n", enc_len);
+            free(enc_buf);
+            return 1;
+        }
+
+        const struct cred_env_hdr *hdr = (const struct cred_env_hdr *)enc_buf;
+        if (memcmp(hdr->common.magic, CRED_ENV_MAGIC, CRED_ENV_MAGIC_LEN) != 0) {
+            fprintf(stderr, "Error: Invalid magic (expected 'CRED_ENV')\n");
+            free(enc_buf);
+            return 1;
+        }
+
+        uint64_t version = be64toh(hdr->common.version);
+        if (version != CRED_ENV_VERSION_3) {
+            fprintf(stderr, "Error: Unsupported CRED_ENV version %" PRIu64 " (only version 3 is supported)\n", version);
+            free(enc_buf);
+            return 1;
+        }
+
+        uint16_t recipient_count = be16toh(hdr->v3.recipient_count);
+        uint32_t ciphertext_len = be32toh(hdr->v3.ciphertext_len);
+        size_t table_sz = (size_t)recipient_count * sizeof(struct cred_env_v3_recipient);
+        size_t total_header_sz = CRED_ENV_V3_FIXED_HDR_SIZE + table_sz;
+
+        if (enc_len < total_header_sz || enc_len != total_header_sz + ciphertext_len) {
+            fprintf(stderr, "Error: Envelope length mismatch (expected %zu bytes, got %zu)\n",
+                    total_header_sz + ciphertext_len, enc_len);
+            free(enc_buf);
+            return 1;
+        }
+
+        uint8_t my_key_id[32];
+        int has_my_key_id = 0;
+        if (pubkey_path) {
+            uint8_t my_point[64];
+            EVP_PKEY *pkey = load_ecc_pubkey_evp(pubkey_path, 0, my_point);
+            if (pkey) {
+                unsigned int dlen = 0;
+                if (EVP_Digest(my_point, sizeof(my_point), my_key_id, &dlen, EVP_sha256(), NULL) == 1 && dlen == 32) {
+                    has_my_key_id = 1;
+                }
+                EVP_PKEY_free(pkey);
+            } else {
+                fprintf(stderr, "Warning: Could not parse public key '%s'\n", pubkey_path);
+            }
+        }
+
+        printf("Format: CRED_ENV v%" PRIu64 "\n", version);
+        printf("Payload length: %" PRIu32 " bytes\n", ciphertext_len);
+        printf("Recipients: %u\n", recipient_count);
+
+        const struct cred_env_v3_recipient *recips =
+            (const struct cred_env_v3_recipient *)(enc_buf + CRED_ENV_V3_FIXED_HDR_SIZE);
+
+        int key_matched = 0;
+        for (uint16_t i = 0; i < recipient_count; i++) {
+            char key_id_hex[65];
+            for (int b = 0; b < 32; b++) {
+                snprintf(key_id_hex + (b * 2), 3, "%02x", recips[i].key_id[b]);
+            }
+            int matches = (has_my_key_id && CRYPTO_memcmp(my_key_id, recips[i].key_id, 32) == 0);
+            if (matches) {
+                key_matched = 1;
+                printf("  [%u] Key ID: %s (MATCHES -k)\n", i, key_id_hex);
+            } else {
+                printf("  [%u] Key ID: %s\n", i, key_id_hex);
+            }
+        }
+
+        if (has_my_key_id && !key_matched) {
+            printf("\nNotice: Public key from -k does not match any recipient in this envelope.\n");
+        }
+
+        free(enc_buf);
+        return 0;
     }
 
     if (!handle_str || !rel_path || !mode_str || !pubkey_path || optind < argc) {
