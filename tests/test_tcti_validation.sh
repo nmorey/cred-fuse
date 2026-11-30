@@ -31,6 +31,8 @@ bad_tctis=(
     "swtpm:path="
     "swtpm:path=/"
     "swtpm:path=/tmp/../evil.sock"
+    "tabrmd:bus_type=session"
+    "tabrmd:bus_name=org.fake.Tabrmd"
 )
 
 for tcti in "${bad_tctis[@]}"; do

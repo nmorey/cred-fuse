@@ -99,6 +99,7 @@ static int write_all_fd(int fd, const void *buf, size_t len) {
 }
 
 int main(int argc, char *argv[]) {
+    sanitize_process_env();
     prctl(PR_SET_DUMPABLE, 0);
     struct rlimit core_limit = {0, 0};
     setrlimit(RLIMIT_CORE, &core_limit);

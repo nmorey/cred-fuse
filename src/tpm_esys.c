@@ -146,10 +146,13 @@ int validate_tcti(const char *tcti) {
             memcpy(val, eq + 1, val_len);
 
             if (strcmp(key, "bus_type") == 0) {
-                if (strcmp(val, "system") != 0 && strcmp(val, "session") != 0) {
+                if (strcmp(val, "system") != 0) {
                     return 0;
                 }
             } else if (strcmp(key, "bus_name") == 0) {
+                if (strncmp(val, "com.intel.tss2.Tabrmd", 21) != 0) {
+                    return 0;
+                }
                 for (size_t j = 0; j < val_len; j++) {
                     char c = val[j];
                     if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
