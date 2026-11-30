@@ -13,8 +13,11 @@ We deliberately allow `set_inode_identity` to update `(st_dev, st_ino)` upon re-
 1. **Backing Store Access Control**: All directories in the backing store must be owned by root (`uid == 0`) and strictly non-group/world-writable (`open_and_validate_path`). Unprivileged users cannot create, delete, or swap files in the backing store.
 2. **Administrative Rotation**: When an administrator rotates or updates a credential file (e.g., using `cred-encrypt`), the underlying file receives a new inode number. Allowing re-lookup to update the identity ensures that legitimate administrative updates are recognized without requiring a daemon restart.
 3. **Open-Time Race Protection**: `check_inode_identity` still prevents file swaps within an active `open()` request, since the open file descriptor's `fstat` identity is verified before decryption.
+4. **Service UID Ownership and AAD Integrity**: Backing regular files are intentionally permitted to be owned by non-root service accounts (`st_uid != 0`). This allows FUSE with `default_permissions` to transparently enforce POSIX DAC reader authorization based on file ownership without requiring out-of-band ACL mappings. Group and world write bits (`S_IWGRP | S_IWOTH`) are strictly rejected on regular files, and all parent directories must be root-owned. While a service account may modify or recreate its own credential file, CRED_ENV v3 AAD cryptographic binding (binding both relative path and permissions mode) prevents copying ciphertext from other credentials. Any self-modification by a service account affects only its own credentials and cannot compromise other tenants or the host.
 
 ## Consequences
 
 - Inode identities update naturally when files are rotated by root in the backing store.
-- Future security audits must not treat re-lookup identity updates as a TOCTOU vulnerability.
+- Backing regular files can be owned by service accounts to naturally drive POSIX DAC reader permissions.
+- Ciphertext relocation across files is cryptographically defeated by AAD validation.
+- Future security audits must not treat re-lookup identity updates or non-root regular file ownership as security vulnerabilities.
