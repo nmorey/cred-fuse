@@ -127,8 +127,17 @@ EVP_PKEY *load_ecc_pubkey_evp(const char *path, int require_secure_perms,
     // 1. Try parsing as PEM public key (e.g. from tpm2_readpublic -f pem)
     BIO *bio = BIO_new_mem_buf(buf, (int)bytes_read);
     if (bio) {
-        EVP_PKEY *pkey = NULL;
-        while ((pkey = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL)) != NULL) {
+        EVP_PKEY *pkey = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL);
+        if (pkey) {
+            EVP_PKEY *second = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL);
+            if (second) {
+                fprintf(stderr, "Error: Public key file '%s' contains multiple PEM keys (expected exactly one).\n", path);
+                EVP_PKEY_free(second);
+                EVP_PKEY_free(pkey);
+                BIO_free(bio);
+                return NULL;
+            }
+
             uint8_t pt[TPM2_ECC256_POINT_BYTES];
             if (get_ecc_pubkey_point(pkey, pt) == 0) {
                 if (point_out) {
@@ -137,8 +146,10 @@ EVP_PKEY *load_ecc_pubkey_evp(const char *path, int require_secure_perms,
                 BIO_free(bio);
                 return pkey;
             }
+            fprintf(stderr, "Error: Public key '%s' is not a valid NIST P-256 ECC key.\n", path);
             EVP_PKEY_free(pkey);
-            pkey = NULL;
+            BIO_free(bio);
+            return NULL;
         }
         BIO_free(bio);
         ERR_clear_error();
