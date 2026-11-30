@@ -13,6 +13,86 @@ Credentials stored in an encrypted backing directory are dynamically decrypted o
 
 ---
 
+## Intended Architecture & Deployment Workflow
+
+`cred-fuse` is designed for automated GitOps and server configuration workflows where credentials must be stored and distributed via version control without exposing raw secrets in repositories or backup images.
+
+```text
+[Management Station]
+  Operator master secrets (GPG / Password Manager)
+          │
+          │ gpg -d secret.gpg | cred-encrypt -k web1.pem -k web2.pem -p "web.key" -m 0400
+          ▼
+[Git Repository] (Untrusted Transport)
+  Encrypted envelopes committed alongside infrastructure code (*.cred)
+          │
+          │ git pull / rsync deployment
+          ▼
+[Target Servers]
+  Backing Store (/var/lib/cred-fuse/store/*.cred)
+          │
+          │ mount.cred-fuse (Hardware TPM 2.0 unwrap into memory)
+          ▼
+[Mounted Path] (/credentials/web.key)
+          │
+          ├── Nginx / Native Daemons (ssl_certificate_key /credentials/web.key)
+          ├── Podman / Docker (-v /credentials/db.pass:/run/secrets/db.pass:ro)
+          │
+          ▼
+[Cold Server Backups] (Untrusted Storage)
+  Resting files on disk remain hardware-bound envelopes.
+  Backups can be copied to S3, NAS, or offsite without credential leak.
+```
+
+### End-to-End Workflow
+
+1. **Operator Workstation (Secret Authoring)**:
+   Master secrets are stored in a personal password manager or GPG-encrypted archive. When preparing deployment files, the operator decrypts the secret in memory and pipes it directly into `cred-encrypt`, targeting the public keys of all destination servers:
+   ```bash
+   gpg -d master_secrets/db_password.gpg | \
+     cred-encrypt \
+       -k keys/web1_tpm.pem \
+       -k keys/web2_tpm.pem \
+       -p "services/db.pass" -m 0400 \
+       -o repo/credentials/services/db.pass
+   ```
+
+2. **Git Repository (Untrusted Transport)**:
+   Because the resulting CRED_ENV v3 files are bound to the specific hardware TPMs of `web1` and `web2`, they can be safely committed to standard Git repositories (public or private) alongside Ansible playbooks or deployment manifests without risk of credential exposure.
+
+3. **Target Server Deployment & Mount**:
+   On each server, the repository is pulled to the backing store directory (e.g. `/var/lib/cred-fuse/store`). `mount.cred-fuse` runs as a systemd service, validating the local TPM identity and mounting the decrypted filesystem:
+   ```bash
+   mount.cred-fuse /var/lib/cred-fuse/store /credentials \
+     -o ro,default_permissions,tpm_handle=0x81010002,tpm_pubkey=/etc/cred-fuse/tpm_pubkey.pem
+   ```
+
+4. **Runtime Service Consumption**:
+   Applications consume decrypted credentials directly from `/credentials` via standard POSIX paths:
+   - **Native Daemons**: In application configs, point directly to the mount:
+     ```nginx
+     ssl_certificate_key /credentials/tls/web.key;
+     ```
+   - **Containers (Podman / Docker)**: Pass credentials using standard read-only bind mounts:
+     ```bash
+     podman run -d --name app \
+       -v /credentials/services/db.pass:/run/secrets/db.pass:ro \
+       my-app-image
+     ```
+
+5. **Safe Cold Backups & Volume Snapshots**:
+   Because plaintext secrets exist only in memory while a file descriptor is open, the entire server disk, VM image, or backing store can be snapshotted or backed up (e.g., Borg, Restic, VM snapshots) to untrusted NAS or off-site cloud storage without risking credential leakage. The backup contains only hardware-bound ciphertext that cannot be decrypted without the physical host's TPM.
+
+### Comparison with `systemd-creds`
+
+Modern systemd versions provide `systemd-creds` for TPM-based credentials. While effective in tightly coupled systemd environments, `cred-fuse` addresses different operational trade-offs:
+
+- **Integration with Scripts and Containers**: `systemd-creds` is tied to systemd service definitions (`SetCredentialEncrypted=`) and cannot be easily consumed by Docker/Podman containers or arbitrary automation scripts. With `cred-fuse`, services and containers simply read from a standard filesystem path (`/credentials/...`), or invoke `cred-decrypt` directly within deployment scripts.
+- **Firmware & Kernel Update Stability**: By default, `systemd-creds` ties encryption to PCR boot measurements (e.g. PCR 7/11). A BIOS/UEFI firmware update, shim update, or sometimes a routine kernel update changes PCR values and breaks credential unsealing until files are re-encrypted. `cred-fuse` uses a persistent hardware TPM key independent of PCR boot state, surviving firmware and OS upgrades without manual intervention.
+- **Threat Model Scope**: When configured with PCR policies, `systemd-creds` can resist whole-machine physical theft. In contrast, `cred-fuse` explicitly focuses on **backup security and deployment confidentiality** (protecting against stolen drives, leaked backup archives, and untrusted Git transport). An attacker with physical possession of the running hardware who boots into the host OS can decrypt `cred-fuse` credentials.
+
+---
+
 ## TPM 2.0 Key Provisioning
 
 Before mounting or decrypting, provision an ECC NIST P-256 persistent decryption key in the host's TPM 2.0 using `tpm2-tools`:
