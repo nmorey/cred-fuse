@@ -1053,15 +1053,26 @@ int main(int argc, char *argv[]) {
     fuse_daemonize(opts.foreground);
     openlog("mount.cred-fuse", LOG_PID | (opts.foreground ? LOG_PERROR : 0), LOG_DAEMON);
 
+    sigset_t sig_mask, old_sig_mask;
+    sigemptyset(&sig_mask);
+    sigaddset(&sig_mask, SIGTERM);
+    sigaddset(&sig_mask, SIGINT);
+    sigaddset(&sig_mask, SIGHUP);
+    pthread_sigmask(SIG_BLOCK, &sig_mask, &old_sig_mask);
+
     pid_t supervisor_pid = getpid();
     pid_t worker_pid = fork();
     if (worker_pid < 0) {
+        pthread_sigmask(SIG_SETMASK, &old_sig_mask, NULL);
         syslog(LOG_ERR, "Failed to fork supervisor/worker: %s", strerror(errno));
         ret = 1;
         goto err_unmount;
     }
 
     if (worker_pid > 0) {
+        setup_supervisor_signals(worker_pid);
+        pthread_sigmask(SIG_SETMASK, &old_sig_mask, NULL);
+
         /*
          * ==========================================
          * SUPERVISOR PROCESS (Parent)
@@ -1090,9 +1101,8 @@ int main(int argc, char *argv[]) {
                 }
             }
             (void)set_process_caps(sup_mask, sup_mask);
+            (void)prctl(PR_SET_DUMPABLE, 0);
         }
-
-        setup_supervisor_signals(worker_pid);
 
         /* Initialize dedicated audit connection in supervisor for kernel rule management */
         init_audit_system();
@@ -1145,6 +1155,7 @@ int main(int argc, char *argv[]) {
      * WORKER PROCESS (Child)
      * ==========================================
      */
+    pthread_sigmask(SIG_SETMASK, &old_sig_mask, NULL);
     (void)prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0);
     if (getppid() != supervisor_pid) {
         _exit(1);
