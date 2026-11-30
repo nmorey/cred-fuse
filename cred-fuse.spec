@@ -24,9 +24,11 @@ License:        GPL-2.0-only
 Group:          System/Filesystems
 URL:            https://github.com/nmorey/cred-fuse
 Source0:        %{name}-%{version}%{?git_ver}.tar.gz
+Source1:        cred-fuse-sysusers.conf
 BuildRequires:  cmake
 BuildRequires:  gcc
 BuildRequires:  pkgconfig
+BuildRequires:  systemd-rpm-macros
 BuildRequires:  pkgconfig(fuse3)
 BuildRequires:  pkgconfig(libcrypto)
 BuildRequires:  pkgconfig(tss2-esys)
@@ -53,12 +55,17 @@ POSIX DAC access controls and cryptographic metadata binding.
 
 %install
 %cmake_install
+install -D -m 0644 %{SOURCE1} %{buildroot}%{_sysusersdir}/cred-fuse.conf
+
+%post
+%sysusers_create %{_sysusersdir}/cred-fuse.conf
 
 %files
 %license LICENSE
-%doc README.md
+%doc README.md examples/credentials.mount
 %{_sbindir}/mount.cred-fuse
 %{_bindir}/cred-encrypt
 %{_bindir}/cred-decrypt
+%{_sysusersdir}/cred-fuse.conf
 
 %changelog

@@ -35,6 +35,8 @@
 #include <linux/capability.h>
 #include <sys/syscall.h>
 #include <grp.h>
+#include <pwd.h>
+#include <linux/securebits.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/time.h>
@@ -673,17 +675,33 @@ static int drop_privileges(void) {
         return 0;
     }
 #endif
+
+    const char *target_username = "cred-fuse";
+    struct passwd *pw = getpwnam(target_username);
+    if (pw == NULL) {
+        target_username = "nobody";
+        pw = getpwnam(target_username);
+    }
+    if (pw == NULL) {
+        syslog(LOG_ERR, "Failed to resolve unprivileged user ('cred-fuse' or 'nobody'): %s", strerror(errno));
+        return -1;
+    }
+
+    uid_t target_uid = pw->pw_uid;
+    gid_t target_gid = pw->pw_gid;
+
     /* Ensure the daemon belongs to the 'tss' group if present so /dev/tpmrm*
      * (commonly 0660 root:tss or tss:tss) remains accessible without CAP_DAC_OVERRIDE. */
     struct group *tss_grp = getgrnam("tss");
     if (tss_grp != NULL) {
-        gid_t gids[1] = { tss_grp->gr_gid };
-        if (setgroups(1, gids) != 0) {
-            syslog(LOG_ERR, "Failed to drop supplementary groups to tss: %s", strerror(errno));
-            return -1;
+        gid_t gids[2];
+        int num_gids = 0;
+        gids[num_gids++] = tss_grp->gr_gid;
+        if (target_gid != tss_grp->gr_gid) {
+            gids[num_gids++] = target_gid;
         }
-        if (setresgid(tss_grp->gr_gid, tss_grp->gr_gid, tss_grp->gr_gid) != 0) {
-            syslog(LOG_ERR, "Failed to set process GID to tss: %s", strerror(errno));
+        if (setgroups(num_gids, gids) != 0) {
+            syslog(LOG_ERR, "Failed to set supplementary groups (tss): %s", strerror(errno));
             return -1;
         }
     } else {
@@ -692,17 +710,29 @@ static int drop_privileges(void) {
         }
     }
 
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
-        syslog(LOG_ERR, "Failed to set PR_SET_NO_NEW_PRIVS: %s", strerror(errno));
+    if (setresgid(target_gid, target_gid, target_gid) != 0) {
+        syslog(LOG_ERR, "Failed to set process GID to %u: %s", target_gid, strerror(errno));
         return -1;
     }
 
-    (void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+    /* Retain capabilities across the transition to unprivileged UID */
+    if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0) {
+        syslog(LOG_ERR, "Failed to set PR_SET_KEEPCAPS: %s", strerror(errno));
+        return -1;
+    }
+
+    if (setresuid(target_uid, target_uid, target_uid) != 0) {
+        syslog(LOG_ERR, "Failed to drop process UID to %s (%u): %s", target_username, target_uid, strerror(errno));
+        return -1;
+    }
 
     /*
      * Design note on capabilities:
      * In the worker process, active event loop operations only require DAC_READ_SEARCH
      * and AUDIT_WRITE (mlockall was already completed, so CAP_IPC_LOCK is not needed).
+     * Dropping to a non-root UID ensures UID 0 ownership privileges are revoked, preventing
+     * write access to root-owned files. CAP_DAC_READ_SEARCH retains file read and directory
+     * traverse permissions across all UIDs.
      * CAP_SYS_ADMIN and CAP_AUDIT_CONTROL are completely dropped from effective, permitted,
      * and bounding sets.
      * Shutdown cleanup (audit rules and unmounting) is handled by the isolated supervisor process.
@@ -722,9 +752,25 @@ static int drop_privileges(void) {
     }
 
     if (set_process_caps(eff_mask, perm_mask) != 0) {
-        syslog(LOG_ERR, "Failed to drop process capabilities: %s", strerror(errno));
+        syslog(LOG_ERR, "Failed to set process capabilities: %s", strerror(errno));
         return -1;
     }
+
+    (void)prctl(PR_SET_KEEPCAPS, 0, 0, 0, 0);
+
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+        syslog(LOG_ERR, "Failed to set PR_SET_NO_NEW_PRIVS: %s", strerror(errno));
+        return -1;
+    }
+
+    (void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
+
+#ifdef SECBIT_NOROOT
+    (void)prctl(PR_SET_SECUREBITS,
+                SECBIT_NOROOT | SECBIT_NOROOT_LOCKED |
+                SECBIT_NO_SETUID_FIXUP | SECBIT_NO_SETUID_FIXUP_LOCKED,
+                0, 0, 0);
+#endif
 
     return 0;
 }
