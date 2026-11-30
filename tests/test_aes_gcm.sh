@@ -36,11 +36,11 @@ rm -f "${WORKDIR}/plain_small.txt" "${WORKDIR}/decrypted_large.txt"
 echo "TEST: cred-decrypt CLI round-trip: Success"
 
 echo "Testing cred-decrypt rejection of mismatched path or mode..."
-if "${CRED_DECRYPT}" -c 0x81010002 -p "wrong_path.enc" -m 0644 -T "$TCTI_ARG" -i "${WORKDIR}/source/gcm_test.enc" >/dev/null 2>&1; then
+if "${CRED_DECRYPT}" -c 0x81010002 -p "wrong_path.enc" -m 0644 -k "${WORKDIR}/tpm_pub.pem" -T "$TCTI_ARG" -i "${WORKDIR}/source/gcm_test.enc" >/dev/null 2>&1; then
     echo "ERROR: cred-decrypt succeeded with wrong --path"
     exit 1
 fi
-if "${CRED_DECRYPT}" -c 0x81010002 -p "gcm_test.enc" -m 0600 -T "$TCTI_ARG" -i "${WORKDIR}/source/gcm_test.enc" >/dev/null 2>&1; then
+if "${CRED_DECRYPT}" -c 0x81010002 -p "gcm_test.enc" -m 0600 -k "${WORKDIR}/tpm_pub.pem" -T "$TCTI_ARG" -i "${WORKDIR}/source/gcm_test.enc" >/dev/null 2>&1; then
     echo "ERROR: cred-decrypt succeeded with wrong --mode"
     exit 1
 fi
