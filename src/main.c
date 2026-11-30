@@ -57,6 +57,7 @@
 #include "path.h"
 
 #define MAX_ALLOWED_FILE_SIZE 65536
+#define MAX_ALLOWED_OPEN_FILES 65536
 #define TPM_SAFE_DEFAULT_MAX_THREADS 5
 #define TPM_WARN_MAX_THREADS 10
 
@@ -921,8 +922,8 @@ int main(int argc, char *argv[]) {
         goto err_early;
     }
 
-    if (global_opts.max_open_files <= 0) {
-        fprintf(stderr, "Invalid max_open_files\n");
+    if (global_opts.max_open_files <= 0 || global_opts.max_open_files > MAX_ALLOWED_OPEN_FILES) {
+        fprintf(stderr, "Invalid max_open_files. Must be between 1 and %d.\n", MAX_ALLOWED_OPEN_FILES);
         ret = 1;
         goto err_early;
     }
