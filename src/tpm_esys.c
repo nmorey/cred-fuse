@@ -20,6 +20,8 @@
 #include <tss2/tss2_tctildr.h>
 #include <tss2/tss2_rc.h>
 
+#define TPM_TIMEOUT_MS 5000
+
 struct pinned_tpm_key {
     pthread_mutex_t lock;
     uint8_t point[TPM2_ECC256_POINT_BYTES];
@@ -190,7 +192,13 @@ static int verify_and_pin_tpm_key(ESYS_CONTEXT *esys_ctx, ESYS_TR key_handle) {
             Esys_Free(out_public);
             Esys_Free(name);
             Esys_Free(qualified_name);
-            ret = -ENODEV;
+            if (rc == TSS2_ESYS_RC_IO_ERROR || rc == TSS2_TCTI_RC_IO_ERROR || rc == TSS2_TCTI_RC_NO_CONNECTION) {
+                ret = -ETIMEDOUT;
+            } else if (rc == TSS2_ESYS_RC_TRY_AGAIN || rc == TSS2_TCTI_RC_TRY_AGAIN) {
+                ret = -EAGAIN;
+            } else {
+                ret = -ENODEV;
+            }
             goto out;
         }
 
@@ -363,6 +371,7 @@ int tpm_check_health(void) {
         Tss2_TctiLdr_Finalize(&tcti_ctx);
         return -ENODEV;
     }
+    Esys_SetTimeout(esys_ctx, TPM_TIMEOUT_MS);
 
     TPMI_YES_NO more_data = 0;
     TPMS_CAPABILITY_DATA *cap_data = NULL;
@@ -380,7 +389,11 @@ int tpm_check_health(void) {
     if (rc != TSS2_RC_SUCCESS) {
         syslog(LOG_ERR, "tpm_check_health: Esys_GetCapability failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
         fprintf(stderr, "Esys_GetCapability failed: %s (0x%x)\n", Tss2_RC_Decode(rc), rc);
-        ret_err = -ENODEV;
+        if (rc == TSS2_ESYS_RC_IO_ERROR || rc == TSS2_TCTI_RC_IO_ERROR || rc == TSS2_TCTI_RC_NO_CONNECTION) {
+            ret_err = -ETIMEDOUT;
+        } else {
+            ret_err = -ENODEV;
+        }
         goto out;
     }
 
@@ -474,13 +487,20 @@ int tpm_ecdh_zgen(const uint8_t eph_pubkey[TPM2_ECC256_POINT_BYTES], uint8_t sha
         ret_err = -ENODEV;
         goto out_tcti;
     }
+    Esys_SetTimeout(esys_ctx, TPM_TIMEOUT_MS);
 
     rc = Esys_TR_FromTPMPublic(esys_ctx, cached_handle,
                                ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
                                &key_handle);
     if (rc != TSS2_RC_SUCCESS) {
         syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_TR_FromTPMPublic failed for handle 0x%08x: %s (0x%x)", cached_handle, Tss2_RC_Decode(rc), rc);
-        ret_err = -ENODEV;
+        if (rc == TSS2_ESYS_RC_IO_ERROR || rc == TSS2_TCTI_RC_IO_ERROR || rc == TSS2_TCTI_RC_NO_CONNECTION) {
+            ret_err = -ETIMEDOUT;
+        } else if (rc == TSS2_ESYS_RC_TRY_AGAIN || rc == TSS2_TCTI_RC_TRY_AGAIN) {
+            ret_err = -EAGAIN;
+        } else {
+            ret_err = -ENODEV;
+        }
         goto out_esys;
     }
 
@@ -508,7 +528,13 @@ int tpm_ecdh_zgen(const uint8_t eph_pubkey[TPM2_ECC256_POINT_BYTES], uint8_t sha
     }
     if (rc != TSS2_RC_SUCCESS) {
         syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_StartAuthSession failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
-        ret_err = -EACCES;
+        if (rc == TSS2_ESYS_RC_IO_ERROR || rc == TSS2_TCTI_RC_IO_ERROR || rc == TSS2_TCTI_RC_NO_CONNECTION) {
+            ret_err = -ETIMEDOUT;
+        } else if (rc == TSS2_ESYS_RC_TRY_AGAIN || rc == TSS2_TCTI_RC_TRY_AGAIN) {
+            ret_err = -EAGAIN;
+        } else {
+            ret_err = -EACCES;
+        }
         goto out_key;
     }
     session_need_flush = 1;
@@ -516,7 +542,11 @@ int tpm_ecdh_zgen(const uint8_t eph_pubkey[TPM2_ECC256_POINT_BYTES], uint8_t sha
     rc = Esys_TRSess_SetAttributes(esys_ctx, session_handle, session_attrs, 0xff);
     if (rc != TSS2_RC_SUCCESS) {
         syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_TRSess_SetAttributes failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
-        ret_err = -EACCES;
+        if (rc == TSS2_ESYS_RC_IO_ERROR || rc == TSS2_TCTI_RC_IO_ERROR || rc == TSS2_TCTI_RC_NO_CONNECTION) {
+            ret_err = -ETIMEDOUT;
+        } else {
+            ret_err = -EACCES;
+        }
         goto out_session;
     }
 
@@ -529,8 +559,11 @@ int tpm_ecdh_zgen(const uint8_t eph_pubkey[TPM2_ECC256_POINT_BYTES], uint8_t sha
         TSS2_RC base_rc = rc & ~TPM2_RC_N_MASK;
         if ((rc & TPM2_RC_FMT1) ? (base_rc == TPM2_RC_AUTH_FAIL) : (rc == TPM2_RC_LOCKOUT)) {
             ret_err = -EKEYREJECTED;
-        } else if (rc == TPM2_RC_RETRY || rc == TPM2_RC_OBJECT_MEMORY || rc == TPM2_RC_SESSION_MEMORY) {
+        } else if (rc == TPM2_RC_RETRY || rc == TPM2_RC_OBJECT_MEMORY || rc == TPM2_RC_SESSION_MEMORY ||
+                   rc == TSS2_ESYS_RC_TRY_AGAIN || rc == TSS2_TCTI_RC_TRY_AGAIN) {
             ret_err = -EAGAIN;
+        } else if (rc == TSS2_ESYS_RC_IO_ERROR || rc == TSS2_TCTI_RC_IO_ERROR || rc == TSS2_TCTI_RC_NO_CONNECTION) {
+            ret_err = -ETIMEDOUT;
         } else {
             ret_err = -EIO;
         }
