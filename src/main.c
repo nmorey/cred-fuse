@@ -1192,6 +1192,7 @@ int main(int argc, char *argv[]) {
         syslog(LOG_ERR, "Fatal: Failed to lock memory in daemon (mlockall: %s). Refusing to run with unlocked memory.",
                strerror(errno));
         cleanup_inodes();
+        tpm_cleanup();
         shutdown_audit_system();
         closelog();
         _exit(1);
@@ -1201,6 +1202,7 @@ int main(int argc, char *argv[]) {
     if (drop_privileges() != 0) {
         syslog(LOG_ERR, "Worker failed to drop privileges, terminating.");
         cleanup_inodes();
+        tpm_cleanup();
         shutdown_audit_system();
         closelog();
         _exit(1);
@@ -1218,6 +1220,7 @@ int main(int argc, char *argv[]) {
         config = fuse_loop_cfg_create();
         if (config == NULL) {
             cleanup_inodes();
+            tpm_cleanup();
             shutdown_audit_system();
             closelog();
             _exit(1);
@@ -1229,6 +1232,7 @@ int main(int argc, char *argv[]) {
     }
 
     cleanup_inodes();
+    tpm_cleanup();
     shutdown_audit_system();
     closelog();
     _exit(ret);
