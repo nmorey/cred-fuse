@@ -28,7 +28,7 @@ static void print_usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s -c <tpm_handle> -p <rel_path> -m <octal_mode> [-k <tpm_pubkey>] [-T <tcti>] [-i <in_file>] [-o <out_file>]\n"
             "\n"
-            "Decrypts a CRED_ENV v1 hybrid envelope using a TPM 2.0 persistent RSA key.\n"
+            "Decrypts a CRED_ENV v3 hybrid envelope using a TPM 2.0 persistent ECC key.\n"
             "\n"
             "Required arguments:\n"
             "  -c, --handle <handle>   Persistent TPM 2.0 handle in hex (0x81000000 - 0x81FFFFFF)\n"
@@ -36,7 +36,7 @@ static void print_usage(const char *prog) {
             "  -m, --mode <octal_mode> File permissions in octal (e.g. 0600, 0400, 0640)\n"
             "\n"
             "Optional arguments:\n"
-            "  -k, --pubkey <path>     Pinned TPM RSA public key file (PEM or TSS2 TPM2B_PUBLIC)\n"
+            "  -k, --pubkey <path>     Pinned TPM ECC public key file (PEM or TSS2 TPM2B_PUBLIC)\n"
             "  -T, --tcti <tcti>       TCTI configuration string (default: device:/dev/tpmrm0)\n"
             "  -i, --input <path>      Input encrypted file (default: stdin)\n"
             "  -o, --output <path>     Output plaintext file (default: stdout)\n"

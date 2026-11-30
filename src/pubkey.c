@@ -13,7 +13,6 @@
 #include <syslog.h>
 
 #include <openssl/pem.h>
-#include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/param_build.h>
 #include <openssl/err.h>
@@ -21,18 +20,62 @@
 #include <tss2/tss2_mu.h>
 #include <tss2/tss2_tpm2_types.h>
 
-EVP_PKEY *load_rsa_pubkey_evp(const char *path, int require_secure_perms,
-                              size_t *modulus_len_out, uint8_t modulus_out[TPM2_RSA4096_KEY_BYTES]) {
+int get_ecc_pubkey_point(EVP_PKEY *pkey, uint8_t point_out[TPM2_ECC256_POINT_BYTES]) {
+    if (!pkey || !point_out) {
+        return -EINVAL;
+    }
+    if (!EVP_PKEY_is_a(pkey, "EC")) {
+        return -EINVAL;
+    }
+    char group[32] = {0};
+    EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_GROUP_NAME, group, sizeof(group), NULL);
+    if (strcmp(group, "prime256v1") != 0 && strcmp(group, "P-256") != 0 && strcmp(group, "secp256r1") != 0) {
+        return -EINVAL;
+    }
+
+    size_t pub_len = 0;
+    if (EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY, NULL, 0, &pub_len) != 1 || pub_len != 65) {
+        return -EINVAL;
+    }
+    uint8_t pub_buf[65];
+    if (EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY, pub_buf, sizeof(pub_buf), &pub_len) != 1 ||
+        pub_len != 65 || pub_buf[0] != 0x04) {
+        return -EINVAL;
+    }
+
+    memcpy(point_out, pub_buf + 1, TPM2_ECC256_POINT_BYTES);
+    return 0;
+}
+
+int get_ecc_pubkey_key_id(EVP_PKEY *pkey, uint8_t key_id_out[32]) {
+    if (!pkey || !key_id_out) {
+        return -EINVAL;
+    }
+    uint8_t point[TPM2_ECC256_POINT_BYTES];
+    int r = get_ecc_pubkey_point(pkey, point);
+    if (r < 0) {
+        return r;
+    }
+
+    unsigned int digest_len = 0;
+    if (EVP_Digest(point, sizeof(point), key_id_out, &digest_len, EVP_sha256(), NULL) != 1 || digest_len != 32) {
+        return -EIO;
+    }
+    return 0;
+}
+
+EVP_PKEY *load_ecc_pubkey_evp(const char *path, int require_secure_perms,
+                              uint8_t point_out[TPM2_ECC256_POINT_BYTES]) {
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
-        syslog(LOG_ERR, "load_rsa_pubkey_evp: Failed to open %s: %s", path, strerror(errno));
+        syslog(LOG_ERR, "load_ecc_pubkey_evp: Failed to open %s: %s", path, strerror(errno));
         fprintf(stderr, "Error: Failed to open public key %s: %s\n", path, strerror(errno));
         return NULL;
     }
 
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        syslog(LOG_ERR, "load_rsa_pubkey_evp: %s is not a regular file", path);
+        syslog(LOG_ERR, "load_ecc_pubkey_evp: %s is not a regular file", path);
         fprintf(stderr, "Error: Public key %s must be a regular file.\n", path);
         close(fd);
         return NULL;
@@ -41,7 +84,7 @@ EVP_PKEY *load_rsa_pubkey_evp(const char *path, int require_secure_perms,
     if (require_secure_perms) {
         if ((st.st_uid != 0 && st.st_uid != geteuid()) ||
             (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
-            syslog(LOG_ERR, "load_rsa_pubkey_evp: %s has insecure ownership or write permissions (uid=%u, mode=%04o)",
+            syslog(LOG_ERR, "load_ecc_pubkey_evp: %s has insecure ownership or write permissions (uid=%u, mode=%04o)",
                    path, st.st_uid, (unsigned int)(st.st_mode & 07777));
             fprintf(stderr, "Error: tpm_pubkey %s must be owned by root and not writable by group or others.\n", path);
             close(fd);
@@ -50,7 +93,7 @@ EVP_PKEY *load_rsa_pubkey_evp(const char *path, int require_secure_perms,
     }
 
     if (st.st_size <= 0 || st.st_size > 8192) {
-        syslog(LOG_ERR, "load_rsa_pubkey_evp: Invalid file size for %s", path);
+        syslog(LOG_ERR, "load_ecc_pubkey_evp: Invalid file size for %s", path);
         fprintf(stderr, "Error: Invalid file size for public key %s.\n", path);
         close(fd);
         return NULL;
@@ -84,37 +127,20 @@ EVP_PKEY *load_rsa_pubkey_evp(const char *path, int require_secure_perms,
     // 1. Try parsing as PEM public key (e.g. from tpm2_readpublic -f pem)
     BIO *bio = BIO_new_mem_buf(buf, (int)bytes_read);
     if (bio) {
-        EVP_PKEY *pkey = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL);
-        BIO_free(bio);
-        if (pkey) {
-            BIGNUM *bn_n = NULL;
-            BIGNUM *bn_e = NULL;
-            if (EVP_PKEY_is_a(pkey, "RSA") &&
-                EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_RSA_N, &bn_n) == 1 && bn_n &&
-                EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_RSA_E, &bn_e) == 1 && bn_e) {
-                int num_bytes = BN_num_bytes(bn_n);
-                int exp_valid = (BN_is_word(bn_e, 65537) == 1);
-                BN_free(bn_e);
-                if (exp_valid && (num_bytes == TPM2_RSA2048_KEY_BYTES || num_bytes == TPM2_RSA4096_KEY_BYTES)) {
-                    if (modulus_out) {
-                        BN_bn2bin(bn_n, modulus_out);
-                    }
-                    if (modulus_len_out) {
-                        *modulus_len_out = (size_t)num_bytes;
-                    }
-                    BN_free(bn_n);
-                    return pkey;
+        EVP_PKEY *pkey = NULL;
+        while ((pkey = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL)) != NULL) {
+            uint8_t pt[TPM2_ECC256_POINT_BYTES];
+            if (get_ecc_pubkey_point(pkey, pt) == 0) {
+                if (point_out) {
+                    memcpy(point_out, pt, sizeof(pt));
                 }
-                BN_free(bn_n);
-            } else {
-                if (bn_n) BN_free(bn_n);
-                if (bn_e) BN_free(bn_e);
+                BIO_free(bio);
+                return pkey;
             }
             EVP_PKEY_free(pkey);
-            ERR_clear_error();
-            fprintf(stderr, "Error: PEM public key %s is not a valid 2048/4096-bit RSA key with exponent 65537.\n", path);
-            return NULL;
+            pkey = NULL;
         }
+        BIO_free(bio);
         ERR_clear_error();
     }
 
@@ -123,82 +149,38 @@ EVP_PKEY *load_rsa_pubkey_evp(const char *path, int require_secure_perms,
     size_t offset = 0;
     TSS2_RC rc = Tss2_MU_TPM2B_PUBLIC_Unmarshal(buf, bytes_read, &offset, &pub);
     if (rc == TSS2_RC_SUCCESS && offset == bytes_read) {
-        if (pub.publicArea.type == TPM2_ALG_RSA &&
-            (pub.publicArea.unique.rsa.size == TPM2_RSA2048_KEY_BYTES ||
-             pub.publicArea.unique.rsa.size == TPM2_RSA4096_KEY_BYTES)) {
-            uint32_t exp = pub.publicArea.parameters.rsaDetail.exponent;
-            if (exp != 0 && exp != 65537) {
-                fprintf(stderr, "Error: TPM2B_PUBLIC key %s has unsupported exponent %u (expected 65537).\n", path, exp);
-                return NULL;
-            }
-            if (exp == 0) {
-                exp = 65537;
-            }
-            BIGNUM *bn_n = BN_bin2bn(pub.publicArea.unique.rsa.buffer, pub.publicArea.unique.rsa.size, NULL);
-            BIGNUM *bn_e = BN_new();
-            if (bn_n && bn_e && BN_set_word(bn_e, exp) == 1) {
-                OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
-                if (bld) {
-                    if (OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_N, bn_n) == 1 &&
-                        OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_E, bn_e) == 1) {
-                        OSSL_PARAM *params = OSSL_PARAM_BLD_to_param(bld);
-                        if (params) {
-                            EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_from_name(NULL, "RSA", NULL);
-                            EVP_PKEY *pkey = NULL;
-                            if (pctx && EVP_PKEY_fromdata_init(pctx) == 1 &&
-                                EVP_PKEY_fromdata(pctx, &pkey, EVP_PKEY_PUBLIC_KEY, params) == 1 && pkey) {
-                                EVP_PKEY_CTX_free(pctx);
-                                OSSL_PARAM_free(params);
-                                OSSL_PARAM_BLD_free(bld);
-                                BN_free(bn_n);
-                                BN_free(bn_e);
-                                if (modulus_out) {
-                                    memcpy(modulus_out, pub.publicArea.unique.rsa.buffer, pub.publicArea.unique.rsa.size);
-                                }
-                                if (modulus_len_out) {
-                                    *modulus_len_out = pub.publicArea.unique.rsa.size;
-                                }
-                                return pkey;
-                            }
-                            EVP_PKEY_CTX_free(pctx);
-                            OSSL_PARAM_free(params);
+        if (pub.publicArea.type == TPM2_ALG_ECC &&
+            pub.publicArea.parameters.eccDetail.curveID == TPM2_ECC_NIST_P256 &&
+            pub.publicArea.unique.ecc.x.size == TPM2_ECC256_COORD_BYTES &&
+            pub.publicArea.unique.ecc.y.size == TPM2_ECC256_COORD_BYTES) {
+
+            uint8_t pub_point[65];
+            pub_point[0] = 0x04;
+            memcpy(pub_point + 1, pub.publicArea.unique.ecc.x.buffer, 32);
+            memcpy(pub_point + 33, pub.publicArea.unique.ecc.y.buffer, 32);
+
+            EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+            if (pctx) {
+                if (EVP_PKEY_fromdata_init(pctx) == 1) {
+                    OSSL_PARAM params[3];
+                    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, "P-256", 0);
+                    params[1] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, pub_point, sizeof(pub_point));
+                    params[2] = OSSL_PARAM_construct_end();
+                    EVP_PKEY *pkey = NULL;
+                    if (EVP_PKEY_fromdata(pctx, &pkey, EVP_PKEY_PUBLIC_KEY, params) == 1 && pkey) {
+                        EVP_PKEY_CTX_free(pctx);
+                        if (point_out) {
+                            memcpy(point_out, pub_point + 1, TPM2_ECC256_POINT_BYTES);
                         }
+                        return pkey;
                     }
-                    OSSL_PARAM_BLD_free(bld);
                 }
+                EVP_PKEY_CTX_free(pctx);
             }
-            BN_free(bn_n);
-            BN_free(bn_e);
         }
     }
 
-    syslog(LOG_ERR, "load_rsa_pubkey_evp: %s is neither a valid RSA PEM nor TPM2B_PUBLIC file", path);
-    fprintf(stderr, "Error: Public key %s is neither a valid RSA PEM nor TPM2B_PUBLIC file.\n", path);
+    syslog(LOG_ERR, "load_ecc_pubkey_evp: %s is neither a valid ECC NIST P-256 PEM nor TPM2B_PUBLIC file", path);
+    fprintf(stderr, "Error: Public key %s is neither a valid ECC NIST P-256 PEM nor TPM2B_PUBLIC file.\n", path);
     return NULL;
-}
-
-int get_rsa_pubkey_modulus_digest(EVP_PKEY *pkey, uint8_t digest_out[32]) {
-    if (!pkey || !digest_out) {
-        return -EINVAL;
-    }
-
-    BIGNUM *bn_n = NULL;
-    if (EVP_PKEY_get_bn_param(pkey, OSSL_PKEY_PARAM_RSA_N, &bn_n) != 1 || !bn_n) {
-        return -EINVAL;
-    }
-
-    int n_bytes = BN_num_bytes(bn_n);
-    if (n_bytes != TPM2_RSA2048_KEY_BYTES) {
-        BN_free(bn_n);
-        return -EMSGSIZE;
-    }
-
-    uint8_t mod_buf[TPM2_RSA2048_KEY_BYTES];
-    BN_bn2bin(bn_n, mod_buf);
-    BN_free(bn_n);
-
-    unsigned int dlen = 0;
-    int r = (EVP_Digest(mod_buf, sizeof(mod_buf), digest_out, &dlen, EVP_sha256(), NULL) == 1 && dlen == 32) ? 0 : -EIO;
-    OPENSSL_cleanse(mod_buf, sizeof(mod_buf));
-    return r;
 }

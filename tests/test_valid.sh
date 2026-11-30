@@ -18,10 +18,10 @@ rm -f "${WORKDIR}/valid.txt"
 cp "${WORKDIR}/source/valid.enc" "${WORKDIR}/source/swapped.enc"
 chmod 644 "${WORKDIR}/source/swapped.enc"
 
-# Export TPM public key in PEM format and generate a mismatched RSA public key
+# Export TPM public key in PEM format and generate a mismatched ECC public key
 tpm2_readpublic -Q -c 0x81010002 -f pem -o "${WORKDIR}/tpm_pub.pem" -T "$TCTI_ARG"
 chmod 644 "${WORKDIR}/tpm_pub.pem"
-openssl genrsa 2048 2>/dev/null | openssl rsa -pubout -out "${WORKDIR}/wrong_pub.pem" 2>/dev/null
+openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl ec -pubout -out "${WORKDIR}/wrong_pub.pem" 2>/dev/null
 chmod 644 "${WORKDIR}/wrong_pub.pem"
 
 echo "Testing rejection of mismatched tpm_pubkey..."

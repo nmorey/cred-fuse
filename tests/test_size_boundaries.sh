@@ -19,17 +19,17 @@ python3 -c "
 with open('${WORKDIR}/source/valid.enc', 'rb') as f:
     data = bytearray(f.read())
 
-# 1. Header-only (zero payload bytes: 50 + 288 = 338 bytes)
+# 1. Header-only (zero payload bytes: 50 + 136 = 186 bytes)
 with open('${WORKDIR}/source/zero.enc', 'wb') as f:
-    f.write(data[:338])
+    f.write(data[:186])
 
 # 2. Truncated header (< 50 bytes)
 with open('${WORKDIR}/source/short_hdr.enc', 'wb') as f:
     f.write(data[:20])
 
-# 3. Truncated envelope (< 338 bytes)
+# 3. Truncated envelope (< 186 bytes)
 with open('${WORKDIR}/source/short_env.enc', 'wb') as f:
-    f.write(data[:250])
+    f.write(data[:120])
 
 # 4. Invalid recipient count in header (e.g. 0 instead of 1..256)
 bad_rc = bytearray(data)

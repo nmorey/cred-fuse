@@ -14,6 +14,7 @@
 #include <syslog.h>
 
 #include <openssl/crypto.h>
+#include <openssl/evp.h>
 
 #include <tss2/tss2_esys.h>
 #include <tss2/tss2_tctildr.h>
@@ -21,16 +22,18 @@
 
 struct pinned_tpm_key {
     pthread_mutex_t lock;
-    uint8_t modulus[TPM2_RSA4096_KEY_BYTES];
-    size_t modulus_len;
+    uint8_t point[TPM2_ECC256_POINT_BYTES];
+    size_t point_len;
+    uint8_t key_id[32];
     TPM2B_NAME name;
     uint16_t session_aes_bits;
 };
 
 static struct pinned_tpm_key pinned_key = {
     .lock = PTHREAD_MUTEX_INITIALIZER,
-    .modulus = {0},
-    .modulus_len = 0,
+    .point = {0},
+    .point_len = 0,
+    .key_id = {0},
     .name = {0},
     .session_aes_bits = 0
 };
@@ -100,34 +103,68 @@ int validate_tcti(const char *tcti) {
                 return 0; // Block raw /dev/tpm0, path traversal, or non-digits
             }
         }
+    }
 #ifdef CRED_FUSE_ENABLE_SWTPM
-    } else if (strcmp(scheme, "swtpm") == 0) {
-        // Swtpm requires path=/absolute/path/to/socket
-        if (strncmp(options, "path=", 5) != 0) {
-            return 0;
+    else if (strcmp(scheme, "swtpm") == 0) {
+        if (strncmp(options, "path=", 5) != 0 || options[5] == '\0') {
+            return 0; // Require explicit UNIX domain socket path
         }
-        const char *path = options + 5;
-        if (path[0] != '/' || path[1] == '\0') {
-            return 0; // Must be a non-root absolute path
+        const char *sock_path = options + 5;
+        if (sock_path[0] != '/') {
+            return 0; // Must be absolute path
         }
-        if (strstr(path, "..") != NULL) {
-            return 0; // Block path traversal sequences
+        if (strstr(sock_path, "..")) {
+            return 0; // Block path traversal
         }
-        for (size_t i = 0; path[i] != '\0'; i++) {
-            char c = path[i];
-            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                  c == '/' || c == '.' || c == '-' || c == '_')) {
-                return 0; // Block commands, wildcard shells, etc.
-            }
-        }
+    }
 #endif
-    } else if (strcmp(scheme, "tabrmd") == 0) {
-        // Tabrmd allows bus_name and bus_type (alphanumeric, =, ,, -, _, .)
-        for (size_t i = 0; options[i] != '\0'; i++) {
-            char c = options[i];
-            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                  c == '=' || c == ',' || c == '-' || c == '_' || c == '.')) {
+    else if (strcmp(scheme, "tabrmd") == 0) {
+        const char *p = options;
+        while (*p) {
+            const char *end = strchr(p, ',');
+            size_t pair_len = end ? (size_t)(end - p) : strlen(p);
+            if (pair_len == 0) {
                 return 0;
+            }
+
+            char key[32] = {0};
+            char val[64] = {0};
+            const char *eq = memchr(p, '=', pair_len);
+            if (!eq) {
+                return 0;
+            }
+
+            size_t key_len = (size_t)(eq - p);
+            size_t val_len = pair_len - key_len - 1;
+            if (key_len == 0 || key_len >= sizeof(key) || val_len == 0 || val_len >= sizeof(val)) {
+                return 0;
+            }
+
+            memcpy(key, p, key_len);
+            memcpy(val, eq + 1, val_len);
+
+            if (strcmp(key, "bus_type") == 0) {
+                if (strcmp(val, "system") != 0 && strcmp(val, "session") != 0) {
+                    return 0;
+                }
+            } else if (strcmp(key, "bus_name") == 0) {
+                for (size_t j = 0; j < val_len; j++) {
+                    char c = val[j];
+                    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
+                        return 0;
+                    }
+                }
+            } else {
+                return 0; // Unknown tabrmd option
+            }
+
+            p += pair_len;
+            if (*p == ',') {
+                p++;
+                if (*p == '\0') {
+                    return 0; // Trailing comma
+                }
             }
         }
     }
@@ -163,13 +200,12 @@ static int verify_and_pin_tpm_key(ESYS_CONTEXT *esys_ctx, ESYS_TR key_handle) {
                                 TPMA_OBJECT_DECRYPT |
                                 TPMA_OBJECT_NODA;
 
-        if (out_public->publicArea.type != TPM2_ALG_RSA ||
-            (out_public->publicArea.parameters.rsaDetail.keyBits != 2048 &&
-             out_public->publicArea.parameters.rsaDetail.keyBits != 4096) ||
+        if (out_public->publicArea.type != TPM2_ALG_ECC ||
+            out_public->publicArea.parameters.eccDetail.curveID != TPM2_ECC_NIST_P256 ||
             (out_public->publicArea.objectAttributes & req_attrs) != req_attrs) {
-            syslog(LOG_ERR, "verify_and_pin_tpm_key: TPM handle 0x%08x has invalid type, key size, or object attributes (0x%08x)",
+            syslog(LOG_ERR, "verify_and_pin_tpm_key: TPM handle 0x%08x has invalid type, curve, or object attributes (0x%08x)",
                    cached_handle, out_public->publicArea.objectAttributes);
-            fprintf(stderr, "Error: TPM handle 0x%08x is not a hardware-bound RSA-2048/4096 decryption key.\n",
+            fprintf(stderr, "Error: TPM handle 0x%08x is not a hardware-bound ECC NIST P-256 decryption key.\n",
                     cached_handle);
             Esys_Free(out_public);
             Esys_Free(name);
@@ -190,12 +226,24 @@ static int verify_and_pin_tpm_key(ESYS_CONTEXT *esys_ctx, ESYS_TR key_handle) {
             goto out;
         }
 
-        if (pinned_key.modulus_len > 0) {
-            if (out_public->publicArea.unique.rsa.size != pinned_key.modulus_len ||
-                CRYPTO_memcmp(out_public->publicArea.unique.rsa.buffer,
-                              pinned_key.modulus, pinned_key.modulus_len) != 0) {
-                syslog(LOG_ERR, "verify_and_pin_tpm_key: TPM public key modulus mismatch for handle 0x%08x",
-                       cached_handle);
+        if (out_public->publicArea.unique.ecc.x.size != 32 ||
+            out_public->publicArea.unique.ecc.y.size != 32) {
+            syslog(LOG_ERR, "verify_and_pin_tpm_key: TPM handle 0x%08x has invalid coordinate sizes (%u, %u)",
+                   cached_handle, out_public->publicArea.unique.ecc.x.size, out_public->publicArea.unique.ecc.y.size);
+            Esys_Free(out_public);
+            Esys_Free(name);
+            Esys_Free(qualified_name);
+            ret = -EKEYREJECTED;
+            goto out;
+        }
+
+        uint8_t tpm_point[TPM2_ECC256_POINT_BYTES];
+        memcpy(tpm_point, out_public->publicArea.unique.ecc.x.buffer, 32);
+        memcpy(tpm_point + 32, out_public->publicArea.unique.ecc.y.buffer, 32);
+
+        if (pinned_key.point_len > 0) {
+            if (CRYPTO_memcmp(tpm_point, pinned_key.point, TPM2_ECC256_POINT_BYTES) != 0) {
+                syslog(LOG_ERR, "verify_and_pin_tpm_key: TPM public key mismatch for handle 0x%08x", cached_handle);
                 fprintf(stderr, "Error: TPM handle 0x%08x public key does not match tpm_pubkey %s.\n",
                         cached_handle, cached_pubkey ? cached_pubkey : "<unknown>");
                 Esys_Free(out_public);
@@ -204,6 +252,18 @@ static int verify_and_pin_tpm_key(ESYS_CONTEXT *esys_ctx, ESYS_TR key_handle) {
                 ret = -EKEYREJECTED;
                 goto out;
             }
+        } else {
+            memcpy(pinned_key.point, tpm_point, TPM2_ECC256_POINT_BYTES);
+            pinned_key.point_len = TPM2_ECC256_POINT_BYTES;
+        }
+
+        unsigned int dlen = 0;
+        if (EVP_Digest(pinned_key.point, sizeof(pinned_key.point), pinned_key.key_id, &dlen, EVP_sha256(), NULL) != 1 || dlen != 32) {
+            Esys_Free(out_public);
+            Esys_Free(name);
+            Esys_Free(qualified_name);
+            ret = -EIO;
+            goto out;
         }
 
         if (name->size == 0 || name->size > sizeof(pinned_key.name.name)) {
@@ -247,7 +307,9 @@ int tpm_init(const char *tcti, uint32_t handle, const char *pubkey_path) {
     init_secure_mem();
 
     pthread_mutex_lock(&pinned_key.lock);
-    pinned_key.modulus_len = 0;
+    OPENSSL_cleanse(pinned_key.point, sizeof(pinned_key.point));
+    OPENSSL_cleanse(pinned_key.key_id, sizeof(pinned_key.key_id));
+    pinned_key.point_len = 0;
     memset(&pinned_key.name, 0, sizeof(pinned_key.name));
     __atomic_store_n(&pinned_key.session_aes_bits, 0, __ATOMIC_RELEASE);
 
@@ -263,12 +325,14 @@ int tpm_init(const char *tcti, uint32_t handle, const char *pubkey_path) {
     }
     if (pubkey_path) {
         cached_pubkey = strdup(pubkey_path);
-        EVP_PKEY *pkey = load_rsa_pubkey_evp(cached_pubkey, 1,
-                                             &pinned_key.modulus_len, pinned_key.modulus);
+        EVP_PKEY *pkey = load_ecc_pubkey_evp(cached_pubkey, 1, pinned_key.point);
         if (!pkey) {
             pthread_mutex_unlock(&pinned_key.lock);
             return -1;
         }
+        pinned_key.point_len = TPM2_ECC256_POINT_BYTES;
+        unsigned int dlen = 0;
+        EVP_Digest(pinned_key.point, sizeof(pinned_key.point), pinned_key.key_id, &dlen, EVP_sha256(), NULL);
         EVP_PKEY_free(pkey);
     }
     pthread_mutex_unlock(&pinned_key.lock);
@@ -349,7 +413,7 @@ int tpm_check_health(void) {
         syslog(LOG_ERR, "tpm_check_health: Esys_TR_FromTPMPublic failed for handle 0x%08x: %s (0x%x)",
                cached_handle, Tss2_RC_Decode(rc), rc);
         fprintf(stderr, "Failed to load TPM handle 0x%08x: %s (0x%x)\n",
-                cached_handle, Tss2_RC_Decode(rc), rc);
+               cached_handle, Tss2_RC_Decode(rc), rc);
         ret_err = -ENODEV;
         goto out;
     }
@@ -363,27 +427,8 @@ out:
     return ret_err;
 }
 
-static uint8_t *copy_tpm_message(TPM2B_PUBLIC_KEY_RSA *message) {
-    if (!message || message->size == 0 || message->size > sizeof(message->buffer)) {
-        return NULL;
-    }
-
-    uint8_t *ptr = malloc_mlock(message->size);
-    if (!ptr) {
-        return NULL;
-    }
-
-    memcpy(ptr, message->buffer, message->size);
-    return ptr;
-}
-
-int tpm_unwrap(const uint8_t *in_data, size_t in_len,
-               const uint8_t oaep_label[33],
-               struct decrypted_node *out) {
-    if (in_len != TPM2_RSA2048_KEY_BYTES && in_len != TPM2_RSA4096_KEY_BYTES) {
-        return -EMSGSIZE;
-    }
-    if (!oaep_label || !out) {
+int tpm_ecdh_zgen(const uint8_t eph_pubkey[TPM2_ECC256_POINT_BYTES], uint8_t shared_z_out[32]) {
+    if (!eph_pubkey || !shared_z_out) {
         return -EINVAL;
     }
 
@@ -392,14 +437,19 @@ int tpm_unwrap(const uint8_t *in_data, size_t in_len,
     ESYS_CONTEXT *esys_ctx = NULL;
     ESYS_TR key_handle = ESYS_TR_NONE;
     ESYS_TR session_handle = ESYS_TR_NONE;
-    TPM2B_PUBLIC_KEY_RSA cipher_text = {0};
-    TPMT_RSA_DECRYPT inScheme = {0};
-    TPM2B_DATA label = { .size = 33 };
-    TPM2B_PUBLIC_KEY_RSA *message = NULL;
+    TPM2B_ECC_POINT in_point = {
+        .size = sizeof(TPMS_ECC_POINT),
+        .point = {
+            .x = { .size = 32 },
+            .y = { .size = 32 }
+        }
+    };
+    TPM2B_ECC_POINT *out_point = NULL;
     int ret_err = 0;
     int session_need_flush = 0;
 
-    memcpy(label.buffer, oaep_label, 33);
+    memcpy(in_point.point.x.buffer, eph_pubkey, 32);
+    memcpy(in_point.point.y.buffer, eph_pubkey + 32, 32);
 
     uint16_t cached_bits = __atomic_load_n(&pinned_key.session_aes_bits, __ATOMIC_ACQUIRE);
     uint16_t aes_bits = cached_bits ? cached_bits : 256;
@@ -414,14 +464,13 @@ int tpm_unwrap(const uint8_t *in_data, size_t in_len,
 
     rc = Tss2_TctiLdr_Initialize(tcti_str, &tcti_ctx);
     if (rc != TSS2_RC_SUCCESS) {
-        syslog(LOG_ERR, "tpm_unwrap: Tss2_TctiLdr_Initialize failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
-        OPENSSL_cleanse(&label, sizeof(label));
+        syslog(LOG_ERR, "tpm_ecdh_zgen: Tss2_TctiLdr_Initialize failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
         return -ENODEV;
     }
 
     rc = Esys_Initialize(&esys_ctx, tcti_ctx, NULL);
     if (rc != TSS2_RC_SUCCESS) {
-        syslog(LOG_ERR, "tpm_unwrap: Esys_Initialize failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_Initialize failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
         ret_err = -ENODEV;
         goto out_tcti;
     }
@@ -430,7 +479,7 @@ int tpm_unwrap(const uint8_t *in_data, size_t in_len,
                                ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
                                &key_handle);
     if (rc != TSS2_RC_SUCCESS) {
-        syslog(LOG_ERR, "tpm_unwrap: Esys_TR_FromTPMPublic failed for handle 0x%08x: %s (0x%x)", cached_handle, Tss2_RC_Decode(rc), rc);
+        syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_TR_FromTPMPublic failed for handle 0x%08x: %s (0x%x)", cached_handle, Tss2_RC_Decode(rc), rc);
         ret_err = -ENODEV;
         goto out_esys;
     }
@@ -439,12 +488,6 @@ int tpm_unwrap(const uint8_t *in_data, size_t in_len,
     if (ret_err != 0) {
         goto out_key;
     }
-
-    cipher_text.size = in_len;
-    memcpy(cipher_text.buffer, in_data, in_len);
-
-    inScheme.scheme = TPM2_ALG_OAEP;
-    inScheme.details.oaep.hashAlg = TPM2_ALG_SHA256;
 
     rc = Esys_StartAuthSession(esys_ctx, key_handle, ESYS_TR_NONE,
                                ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
@@ -464,7 +507,7 @@ int tpm_unwrap(const uint8_t *in_data, size_t in_len,
         __atomic_store_n(&pinned_key.session_aes_bits, 256, __ATOMIC_RELEASE);
     }
     if (rc != TSS2_RC_SUCCESS) {
-        syslog(LOG_ERR, "tpm_unwrap: Esys_StartAuthSession failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_StartAuthSession failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
         ret_err = -EACCES;
         goto out_key;
     }
@@ -472,17 +515,17 @@ int tpm_unwrap(const uint8_t *in_data, size_t in_len,
 
     rc = Esys_TRSess_SetAttributes(esys_ctx, session_handle, session_attrs, 0xff);
     if (rc != TSS2_RC_SUCCESS) {
-        syslog(LOG_ERR, "tpm_unwrap: Esys_TRSess_SetAttributes failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_TRSess_SetAttributes failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
         ret_err = -EACCES;
         goto out_session;
     }
 
-    rc = Esys_RSA_Decrypt(esys_ctx, key_handle,
-                          session_handle, ESYS_TR_NONE, ESYS_TR_NONE,
-                          &cipher_text, &inScheme, &label, &message);
+    rc = Esys_ECDH_ZGen(esys_ctx, key_handle,
+                        session_handle, ESYS_TR_NONE, ESYS_TR_NONE,
+                        &in_point, &out_point);
 
-    if (rc != TSS2_RC_SUCCESS || !message) {
-        syslog(LOG_ERR, "tpm_unwrap: Esys_RSA_Decrypt failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+    if (rc != TSS2_RC_SUCCESS || !out_point) {
+        syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_ECDH_ZGen failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
         TSS2_RC base_rc = rc & ~TPM2_RC_N_MASK;
         if ((rc & TPM2_RC_FMT1) ? (base_rc == TPM2_RC_AUTH_FAIL) : (rc == TPM2_RC_LOCKOUT)) {
             ret_err = -EKEYREJECTED;
@@ -491,87 +534,73 @@ int tpm_unwrap(const uint8_t *in_data, size_t in_len,
         } else {
             ret_err = -EIO;
         }
-        goto out_msg;
+        goto out_session;
     }
     session_need_flush = 0;
 
-    if (message->size == 0) {
-        ret_err = -ENODATA;
-        goto out_msg;
+    if (out_point->point.x.size != 32) {
+        ret_err = -EBADMSG;
+        goto out_pt;
     }
 
-    out->buf = copy_tpm_message(message);
-    if (!out->buf) {
-        ret_err = -ENOMEM;
-    } else {
-        out->len = out->allocated_size = message->size;
-    }
+    memcpy(shared_z_out, out_point->point.x.buffer, 32);
 
-out_msg:
-    if (message) {
-        OPENSSL_cleanse(message, sizeof(*message));
-        Esys_Free(message);
+out_pt:
+    if (out_point) {
+        OPENSSL_cleanse(out_point, sizeof(*out_point));
+        Esys_Free(out_point);
     }
 out_session:
-    if (session_handle != ESYS_TR_NONE) {
-        if (session_need_flush) {
-            Esys_FlushContext(esys_ctx, session_handle);
-        }
-        Esys_TR_Close(esys_ctx, &session_handle);
+    if (session_need_flush && session_handle != ESYS_TR_NONE) {
+        Esys_FlushContext(esys_ctx, session_handle);
     }
 out_key:
-    if (key_handle != ESYS_TR_NONE) {
-        Esys_TR_Close(esys_ctx, &key_handle);
-    }
+    Esys_TR_Close(esys_ctx, &key_handle);
 out_esys:
     Esys_Finalize(&esys_ctx);
 out_tcti:
     Tss2_TctiLdr_Finalize(&tcti_ctx);
-
-    OPENSSL_cleanse(&cipher_text, sizeof(cipher_text));
-    OPENSSL_cleanse(&inScheme, sizeof(inScheme));
-    OPENSSL_cleanse(&label, sizeof(label));
-
     return ret_err;
 }
 
-int tpm_get_modulus_digest(uint8_t digest_out[32]) {
-    if (!digest_out) {
+int tpm_get_key_id(uint8_t key_id_out[32]) {
+    if (!key_id_out) {
         return -EINVAL;
     }
-
     pthread_mutex_lock(&pinned_key.lock);
-    if (pinned_key.modulus_len == 0) {
+    if (pinned_key.point_len == 0) {
         pthread_mutex_unlock(&pinned_key.lock);
         if (tpm_check_health() != 0) {
             return -ENODEV;
         }
         pthread_mutex_lock(&pinned_key.lock);
-        if (pinned_key.modulus_len == 0) {
+        if (pinned_key.point_len == 0) {
             pthread_mutex_unlock(&pinned_key.lock);
             return -ENODEV;
         }
     }
-
-    unsigned int len = 0;
-    int r = (EVP_Digest(pinned_key.modulus, pinned_key.modulus_len, digest_out, &len, EVP_sha256(), NULL) == 1 && len == 32) ? 0 : -EIO;
+    memcpy(key_id_out, pinned_key.key_id, 32);
     pthread_mutex_unlock(&pinned_key.lock);
-    return r;
+    return 0;
 }
 
 void tpm_cleanup(void) {
     pthread_mutex_lock(&pinned_key.lock);
+    OPENSSL_cleanse(pinned_key.point, sizeof(pinned_key.point));
+    OPENSSL_cleanse(pinned_key.key_id, sizeof(pinned_key.key_id));
+    pinned_key.point_len = 0;
+    OPENSSL_cleanse(&pinned_key.name, sizeof(pinned_key.name));
+    pinned_key.name.size = 0;
+    __atomic_store_n(&pinned_key.session_aes_bits, 0, __ATOMIC_RELEASE);
+
     if (cached_tcti) {
         free(cached_tcti);
         cached_tcti = NULL;
     }
+    cached_handle = 0;
     if (cached_pubkey) {
         free(cached_pubkey);
         cached_pubkey = NULL;
     }
-    OPENSSL_cleanse(pinned_key.modulus, sizeof(pinned_key.modulus));
-    pinned_key.modulus_len = 0;
-    OPENSSL_cleanse(&pinned_key.name, sizeof(pinned_key.name));
-    __atomic_store_n(&pinned_key.session_aes_bits, 0, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&pinned_key.lock);
 }

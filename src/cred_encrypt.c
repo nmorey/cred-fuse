@@ -20,7 +20,6 @@
 #include <sys/resource.h>
 
 #include <openssl/evp.h>
-#include <openssl/rsa.h>
 #include <openssl/rand.h>
 #include <openssl/err.h>
 #include <openssl/crypto.h>
@@ -41,7 +40,7 @@ static void print_usage(const char *prog) {
             "Supports multi-recipient encryption when multiple -k arguments are specified.\n"
             "\n"
             "Required arguments:\n"
-            "  -k, --pubkey <path>     RSA-2048 public key file (PEM or TSS2 TPM2B_PUBLIC). May be repeated.\n"
+            "  -k, --pubkey <path>     ECC NIST P-256 public key file (PEM or TSS2 TPM2B_PUBLIC). May be repeated.\n"
             "  -p, --path <rel_path>   Relative path in the mounted FUSE filesystem\n"
             "  -m, --mode <octal_mode> Target permissions in octal (e.g. 0600, 0400) bound into cryptographic AAD\n"
             "                          (output file created with 0600 unless --set-mode is passed)\n"
@@ -117,7 +116,6 @@ int main(int argc, char *argv[]) {
     const char *in_path = NULL;
     const char *out_path = NULL;
     int set_mode = 0;
-    uint64_t format_version = CRED_ENV_CUR_VERSION;
 
     static const struct option long_opts[] = {
         {"pubkey",   required_argument, NULL, 'k'},
@@ -126,15 +124,12 @@ int main(int argc, char *argv[]) {
         {"set-mode", no_argument,       NULL, 's'},
         {"input",    required_argument, NULL, 'i'},
         {"output",   required_argument, NULL, 'o'},
-#ifdef CRED_FUSE_TESTING
-        {"format-version", required_argument, NULL, 'V'},
-#endif
         {"help",     no_argument,       NULL, 'h'},
         {NULL, 0, NULL, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "k:p:m:si:o:V:h", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "k:p:m:si:o:h", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'k':
                 if (num_pubkeys >= CRED_ENV_MAX_RECIPIENTS) {
@@ -148,11 +143,6 @@ int main(int argc, char *argv[]) {
             case 's': set_mode = 1; break;
             case 'i': in_path = optarg; break;
             case 'o': out_path = optarg; break;
-#ifdef CRED_FUSE_TESTING
-            case 'V':
-                format_version = (uint64_t)strtoull(optarg, NULL, 10);
-                break;
-#endif
             case 'h':
                 print_usage(argv[0]);
                 return 0;
@@ -180,27 +170,11 @@ int main(int argc, char *argv[]) {
 
     EVP_PKEY *pkeys[CRED_ENV_MAX_RECIPIENTS] = {0};
     for (size_t i = 0; i < num_pubkeys; i++) {
-        pkeys[i] = load_rsa_pubkey_evp(pubkey_paths[i], 0, NULL, NULL);
+        pkeys[i] = load_ecc_pubkey_evp(pubkey_paths[i], 0, NULL);
         if (!pkeys[i]) {
-            fprintf(stderr, "Error: Failed to load valid RSA public key from '%s'.\n", pubkey_paths[i]);
+            fprintf(stderr, "Error: Failed to load valid ECC NIST P-256 public key from '%s'.\n", pubkey_paths[i]);
             for (size_t j = 0; j < i; j++) if (pkeys[j]) EVP_PKEY_free(pkeys[j]);
             return 1;
-        }
-
-        size_t rsa_mod_bytes = (size_t)EVP_PKEY_get_size(pkeys[i]);
-        if (format_version == CRED_ENV_VERSION_3) {
-            if (rsa_mod_bytes != TPM2_RSA2048_KEY_BYTES) {
-                fprintf(stderr, "Error: CRED_ENV v3 requires 2048-bit RSA keys (%s has %zu bits).\n",
-                        pubkey_paths[i], rsa_mod_bytes * 8);
-                for (size_t j = 0; j <= i; j++) if (pkeys[j]) EVP_PKEY_free(pkeys[j]);
-                return 1;
-            }
-        } else {
-            if (rsa_mod_bytes != TPM2_RSA2048_KEY_BYTES && rsa_mod_bytes != TPM2_RSA4096_KEY_BYTES) {
-                fprintf(stderr, "Error: RSA public key %s must be 2048 or 4096 bits.\n", pubkey_paths[i]);
-                for (size_t j = 0; j <= i; j++) if (pkeys[j]) EVP_PKEY_free(pkeys[j]);
-                return 1;
-            }
         }
     }
 
@@ -236,20 +210,8 @@ int main(int argc, char *argv[]) {
         goto cleanup;
     }
 
-    int enc_res = -1;
-    if (format_version == CRED_ENV_VERSION_3) {
-        enc_res = encrypt_envelope_v3_multi(num_pubkeys, pkeys, rel_path, mode, pt_buf, pt_len,
+    int enc_res = encrypt_envelope_v3_multi(num_pubkeys, pkeys, rel_path, mode, pt_buf, pt_len,
                                             &envelope_buf, &envelope_len);
-    } else {
-        if (format_version <= CRED_ENV_VERSION_INVALID ||
-            format_version >= _CRED_ENV_VERSION_MAX ||
-            !envelope_encryptors[format_version]) {
-            fprintf(stderr, "Error: Unsupported format version %llu\n", (unsigned long long)format_version);
-            goto cleanup;
-        }
-        enc_res = envelope_encryptors[format_version](pkeys[0], rel_path, mode, pt_buf, pt_len,
-                                                      &envelope_buf, &envelope_len);
-    }
     if (enc_res < 0) {
         fprintf(stderr, "Error: Envelope encryption failed.\n");
         goto cleanup;
@@ -277,6 +239,9 @@ int main(int argc, char *argv[]) {
         if (set_mode) {
             if (fchmod(out_fd, mode & 07777) < 0) {
                 fprintf(stderr, "Error: Cannot set permissions on '%s': %s\n", tmp_out_path, strerror(errno));
+                close(out_fd);
+                out_fd = -1;
+                unlink(tmp_out_path);
                 goto cleanup;
             }
         }
@@ -285,48 +250,54 @@ int main(int argc, char *argv[]) {
     }
 
     if (write_all_fd(out_fd, envelope_buf, envelope_len) < 0) {
-        fprintf(stderr, "Error: Failed writing CRED_ENV output.\n");
+        fprintf(stderr, "Error: Failed to write encrypted output: %s\n", strerror(errno));
+        if (out_path && out_fd >= 0) {
+            close(out_fd);
+            out_fd = -1;
+            unlink(tmp_out_path);
+        }
         goto cleanup;
     }
 
     if (out_path) {
-        if (fsync(out_fd) != 0) {
-            fprintf(stderr, "Error: Failed to fsync '%s': %s\n", tmp_out_path, strerror(errno));
+        if (fdatasync(out_fd) < 0) {
+            fprintf(stderr, "Error: Failed to flush encrypted file '%s': %s\n", tmp_out_path, strerror(errno));
+            close(out_fd);
+            out_fd = -1;
+            unlink(tmp_out_path);
             goto cleanup;
         }
         close(out_fd);
         out_fd = -1;
 
-        if (renameat2(AT_FDCWD, tmp_out_path, AT_FDCWD, out_path, RENAME_NOREPLACE) != 0) {
-            if (errno == EEXIST) {
-                fprintf(stderr, "Error: Output file '%s' already exists. Refusing to overwrite for security.\n", out_path);
-            } else {
-                fprintf(stderr, "Error: Atomic rename '%s' -> '%s' failed: %s\n", tmp_out_path, out_path, strerror(errno));
-            }
+        if (renameat2(AT_FDCWD, tmp_out_path, AT_FDCWD, out_path, RENAME_NOREPLACE) < 0) {
+            fprintf(stderr, "Error: Cannot atomic rename '%s' to '%s': %s\n", tmp_out_path, out_path, strerror(errno));
+            unlink(tmp_out_path);
             goto cleanup;
         }
-        tmp_out_path[0] = '\0';
     }
 
     ret = 0;
 
 cleanup:
-    if (envelope_buf) {
-        free(envelope_buf);
+    if (in_fd >= 0 && in_fd != STDIN_FILENO) {
+        close(in_fd);
+    }
+    if (out_fd >= 0 && out_fd != STDOUT_FILENO) {
+        close(out_fd);
     }
     if (pt_buf) {
-        OPENSSL_cleanse(pt_buf, MAX_ALLOWED_FILE_SIZE + 1);
+        OPENSSL_cleanse(pt_buf, pt_len);
         free_munlock(pt_buf, MAX_ALLOWED_FILE_SIZE + 1);
+    }
+    if (envelope_buf) {
+        free(envelope_buf);
     }
     for (size_t i = 0; i < num_pubkeys; i++) {
         if (pkeys[i]) {
             EVP_PKEY_free(pkeys[i]);
         }
     }
-    if (in_path && in_fd >= 0) close(in_fd);
-    if (out_fd >= 0 && out_fd != STDOUT_FILENO) close(out_fd);
-    if (tmp_out_path[0] != '\0') {
-        unlink(tmp_out_path);
-    }
+
     return ret;
 }

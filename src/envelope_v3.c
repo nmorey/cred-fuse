@@ -18,7 +18,6 @@
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
-#include <openssl/rsa.h>
 
 #define CRED_ENV_V3_KDF_INFO "CRED_ENV_v3_AES256GCM"
 
@@ -51,6 +50,95 @@ static int derive_hkdf_aes_key_v3(const uint8_t *eph_secret, size_t secret_len,
     int ret = (EVP_KDF_derive(kctx, aes_key_out, 32, params) == 1) ? 0 : -EIO;
     EVP_KDF_CTX_free(kctx);
     return ret;
+}
+
+static int derive_hkdf_kek_v3(const uint8_t *z, size_t z_len,
+                             const uint8_t *salt, size_t salt_len,
+                             const uint8_t *info, size_t info_len,
+                             uint8_t kek_out[32]) {
+    if (!z || z_len == 0 || !salt || salt_len == 0 || !info || info_len == 0 || !kek_out) {
+        return -EINVAL;
+    }
+
+    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
+    if (!kdf) {
+        return -EIO;
+    }
+
+    EVP_KDF_CTX *kctx = EVP_KDF_CTX_new(kdf);
+    EVP_KDF_free(kdf);
+    if (!kctx) {
+        return -ENOMEM;
+    }
+
+    OSSL_PARAM params[5];
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, "SHA256", 0);
+    params[1] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, (void *)z, z_len);
+    params[2] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, (void *)salt, salt_len);
+    params[3] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, (void *)info, info_len);
+    params[4] = OSSL_PARAM_construct_end();
+
+    int ret = (EVP_KDF_derive(kctx, kek_out, 32, params) == 1) ? 0 : -EIO;
+    EVP_KDF_CTX_free(kctx);
+    return ret;
+}
+
+static int wrap_key_aes256(const uint8_t kek[32], const uint8_t in[32], uint8_t out[40]) {
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) {
+        return -ENOMEM;
+    }
+
+    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_wrap(), NULL, kek, NULL) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        return -EIO;
+    }
+
+    EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+    int outl = 0, total = 0;
+    if (EVP_EncryptUpdate(ctx, out, &outl, in, 32) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        return -EIO;
+    }
+    total += outl;
+
+    if (EVP_EncryptFinal_ex(ctx, out + total, &outl) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        return -EIO;
+    }
+    total += outl;
+    EVP_CIPHER_CTX_free(ctx);
+
+    return (total == 40) ? 0 : -EIO;
+}
+
+static int unwrap_key_aes256(const uint8_t kek[32], const uint8_t wrapped[40], uint8_t out[32]) {
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (!ctx) {
+        return -ENOMEM;
+    }
+
+    if (EVP_DecryptInit_ex(ctx, EVP_aes_256_wrap(), NULL, kek, NULL) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        return -EIO;
+    }
+
+    EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+    int outl = 0, total = 0;
+    if (EVP_DecryptUpdate(ctx, out, &outl, wrapped, 40) <= 0) {
+        EVP_CIPHER_CTX_free(ctx);
+        return -EBADMSG;
+    }
+    total += outl;
+
+    if (EVP_DecryptFinal_ex(ctx, out + total, &outl) <= 0) {
+        EVP_CIPHER_CTX_free(ctx);
+        return -EBADMSG;
+    }
+    total += outl;
+    EVP_CIPHER_CTX_free(ctx);
+
+    return (total == 32) ? 0 : -EBADMSG;
 }
 
 static int format_credential_aad_v3(uint8_t *buf, size_t buf_sz, size_t *aad_len_out,
@@ -171,23 +259,23 @@ int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
         return (int)pt_size;
     }
 
-    /* 1. Retrieve host pinned TPM key identity */
+    /* 1. Retrieve host pinned TPM ECC key identity (SHA-256 of public coordinates) */
     uint8_t host_key_id[32];
-    int r = tpm_get_modulus_digest(host_key_id);
+    int r = tpm_get_key_id(host_key_id);
     if (r < 0) {
         return r;
     }
 
     /* 2. Direct O(1) array scan of recipient descriptors for host key ID */
-    const uint8_t *matched_rsa_ct = NULL;
+    const struct cred_env_v3_recipient *matched_recip = NULL;
     for (uint16_t i = 0; i < ed.v3.recipient_count; i++) {
         if (CRYPTO_memcmp(ed.v3.recipients[i].key_id, host_key_id, 32) == 0) {
-            matched_rsa_ct = ed.v3.recipients[i].rsa_ct;
+            matched_recip = &ed.v3.recipients[i];
             break;
         }
     }
 
-    if (!matched_rsa_ct) {
+    if (!matched_recip) {
         /* Host is not an authorized recipient: fail immediately without touching TPM */
         return -EKEYREJECTED;
     }
@@ -212,7 +300,7 @@ int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
     }
     EVP_MD_CTX_free(mctx);
 
-    /* 4. Format Canonical AAD and compute OAEP label */
+    /* 4. Format Canonical AAD and compute AAD digest */
     uint8_t aad[PATH_MAX + 128];
     size_t aad_len = 0;
     r = format_credential_aad_v3(aad, sizeof(aad), &aad_len,
@@ -223,36 +311,51 @@ int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
         return r;
     }
 
-    uint8_t label[33];
-    r = compute_oaep_label(aad, aad_len, label);
+    uint8_t aad_hash[32];
+    unsigned int aad_hash_len = 0;
+    if (EVP_Digest(aad, aad_len, aad_hash, &aad_hash_len, EVP_sha256(), NULL) != 1 || aad_hash_len != 32) {
+        OPENSSL_cleanse(aad, sizeof(aad));
+        return -EIO;
+    }
+
+    /* 5. Recover ECDH shared point Z via hardware TPM */
+    uint8_t shared_z[32];
+    r = tpm_ecdh_zgen(matched_recip->ephemeral_pubkey, shared_z);
+    if (r < 0) {
+        OPENSSL_cleanse(aad, sizeof(aad));
+        OPENSSL_cleanse(aad_hash, sizeof(aad_hash));
+        return r;
+    }
+
+    /* 6. Derive recipient Key Encryption Key (KEK) using HKDF bound to SHA-256(AAD) */
+    uint8_t kek[32];
+    r = derive_hkdf_kek_v3(shared_z, sizeof(shared_z),
+                           ed.v3.iv, CRED_ENV_IV_LEN,
+                           aad_hash, sizeof(aad_hash),
+                           kek);
+    OPENSSL_cleanse(shared_z, sizeof(shared_z));
+    OPENSSL_cleanse(aad_hash, sizeof(aad_hash));
     if (r < 0) {
         OPENSSL_cleanse(aad, sizeof(aad));
         return r;
     }
 
-    /* 5. Unwrap ephemeral secret via hardware TPM */
-    struct decrypted_node eph_secret = { 0 };
-    r = tpm_unwrap(matched_rsa_ct, TPM2_RSA2048_KEY_BYTES, label, &eph_secret);
-    OPENSSL_cleanse(label, sizeof(label));
+    /* 7. Unwrap ephemeral secret using AES-256 Key Wrap (RFC 3394) */
+    uint8_t eph_secret[32];
+    r = unwrap_key_aes256(kek, matched_recip->wrapped_secret, eph_secret);
+    OPENSSL_cleanse(kek, sizeof(kek));
     if (r < 0) {
-        clean_decrypted_node(&eph_secret);
         OPENSSL_cleanse(aad, sizeof(aad));
         return r;
     }
 
-    if (eph_secret.len != 32) {
-        clean_decrypted_node(&eph_secret);
-        OPENSSL_cleanse(aad, sizeof(aad));
-        return -EBADMSG;
-    }
-
-    /* 6. Derive AES-256 key via HKDF */
+    /* 8. Derive AES-256 payload key via HKDF */
     uint8_t aes_key_bytes[32];
-    r = derive_hkdf_aes_key_v3(eph_secret.buf, eph_secret.len,
+    r = derive_hkdf_aes_key_v3(eph_secret, sizeof(eph_secret),
                                ed.v3.iv, CRED_ENV_IV_LEN,
                                CRED_ENV_V3_KDF_INFO,
                                aes_key_bytes);
-    clean_decrypted_node(&eph_secret);
+    OPENSSL_cleanse(eph_secret, sizeof(eph_secret));
     if (r < 0) {
         OPENSSL_cleanse(aad, sizeof(aad));
         return r;
@@ -265,7 +368,7 @@ int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
         .uid_slot = 0
     };
 
-    /* 7. Authenticated AES-GCM decryption */
+    /* 9. Authenticated AES-GCM decryption */
     r = do_aes_decrypt(ed.v3.iv, ed.v3.tag, ed.v3.ciphertext, ed.v3.ciphertext_len,
                        aad, aad_len,
                        &aes_key_node, out);
@@ -282,12 +385,6 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
     if (!pkeys || num_recipients == 0 || num_recipients > CRED_ENV_MAX_RECIPIENTS ||
         !rel_path || !plaintext || pt_len == 0 || !out_buf || !out_len) {
         return -EINVAL;
-    }
-
-    for (size_t i = 0; i < num_recipients; i++) {
-        if (!pkeys[i] || EVP_PKEY_get_size(pkeys[i]) != TPM2_RSA2048_KEY_BYTES) {
-            return -EINVAL;
-        }
     }
 
     size_t table_sz = num_recipients * sizeof(struct cred_env_v3_recipient);
@@ -317,7 +414,7 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
     uint8_t recips_digest[32];
     uint8_t aad[PATH_MAX + 128];
     size_t aad_len = 0;
-    uint8_t oaep_label[33];
+    uint8_t aad_hash[32];
 
     EVP_CIPHER_CTX *cctx = NULL;
     int ret = -EIO;
@@ -328,7 +425,7 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
     }
 
     for (size_t i = 0; i < num_recipients; i++) {
-        int r = get_rsa_pubkey_modulus_digest(pkeys[i], recips[i].key_id);
+        int r = get_ecc_pubkey_key_id(pkeys[i], recips[i].key_id);
         if (r < 0) {
             ret = r;
             goto out;
@@ -363,44 +460,63 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
         goto out;
     }
 
-    if (compute_oaep_label(aad, aad_len, oaep_label) < 0) {
+    unsigned int aadh_len = 0;
+    if (EVP_Digest(aad, aad_len, aad_hash, &aadh_len, EVP_sha256(), NULL) != 1 || aadh_len != 32) {
         ret = -EIO;
         goto out;
     }
 
+    /* For each recipient, generate an independent ephemeral keypair and wrap eph_secret */
     for (size_t i = 0; i < num_recipients; i++) {
-        EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new(pkeys[i], NULL);
-        if (!pctx || EVP_PKEY_encrypt_init(pctx) <= 0 ||
-            EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_OAEP_PADDING) <= 0 ||
-            EVP_PKEY_CTX_set_rsa_oaep_md(pctx, EVP_sha256()) <= 0 ||
-            EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, EVP_sha256()) <= 0) {
-            if (pctx) EVP_PKEY_CTX_free(pctx);
+        EVP_PKEY *eph_key = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256");
+        if (!eph_key) {
             ret = -EIO;
             goto out;
         }
 
-        uint8_t *label_copy = OPENSSL_malloc(sizeof(oaep_label));
-        if (!label_copy) {
-            EVP_PKEY_CTX_free(pctx);
-            ret = -ENOMEM;
+        uint8_t pub_buf[65];
+        size_t pub_len = 0;
+        if (EVP_PKEY_get_octet_string_param(eph_key, OSSL_PKEY_PARAM_PUB_KEY, pub_buf, sizeof(pub_buf), &pub_len) != 1 ||
+            pub_len != 65 || pub_buf[0] != 0x04) {
+            EVP_PKEY_free(eph_key);
+            ret = -EIO;
             goto out;
         }
-        memcpy(label_copy, oaep_label, sizeof(oaep_label));
-        if (EVP_PKEY_CTX_set0_rsa_oaep_label(pctx, label_copy, (int)sizeof(oaep_label)) <= 0) {
-            OPENSSL_free(label_copy);
-            EVP_PKEY_CTX_free(pctx);
+        memcpy(recips[i].ephemeral_pubkey, pub_buf + 1, TPM2_ECC256_POINT_BYTES);
+
+        EVP_PKEY_CTX *dctx = EVP_PKEY_CTX_new(eph_key, NULL);
+        if (!dctx || EVP_PKEY_derive_init(dctx) != 1 || EVP_PKEY_derive_set_peer(dctx, pkeys[i]) != 1) {
+            if (dctx) EVP_PKEY_CTX_free(dctx);
+            EVP_PKEY_free(eph_key);
             ret = -EIO;
             goto out;
         }
 
-        size_t rsa_encrypted_len = TPM2_RSA2048_KEY_BYTES;
-        if (EVP_PKEY_encrypt(pctx, recips[i].rsa_ct, &rsa_encrypted_len, eph_secret, sizeof(eph_secret)) <= 0 ||
-            rsa_encrypted_len != TPM2_RSA2048_KEY_BYTES) {
-            EVP_PKEY_CTX_free(pctx);
+        uint8_t z[32];
+        size_t z_len = sizeof(z);
+        if (EVP_PKEY_derive(dctx, z, &z_len) != 1 || z_len != 32) {
+            EVP_PKEY_CTX_free(dctx);
+            EVP_PKEY_free(eph_key);
             ret = -EIO;
             goto out;
         }
-        EVP_PKEY_CTX_free(pctx);
+        EVP_PKEY_CTX_free(dctx);
+        EVP_PKEY_free(eph_key);
+
+        uint8_t kek[32];
+        if (derive_hkdf_kek_v3(z, sizeof(z), hdr->v3.iv, CRED_ENV_IV_LEN, aad_hash, sizeof(aad_hash), kek) < 0) {
+            OPENSSL_cleanse(z, sizeof(z));
+            ret = -EIO;
+            goto out;
+        }
+        OPENSSL_cleanse(z, sizeof(z));
+
+        if (wrap_key_aes256(kek, eph_secret, recips[i].wrapped_secret) < 0) {
+            OPENSSL_cleanse(kek, sizeof(kek));
+            ret = -EIO;
+            goto out;
+        }
+        OPENSSL_cleanse(kek, sizeof(kek));
     }
 
     if (derive_hkdf_aes_key_v3(eph_secret, sizeof(eph_secret), hdr->v3.iv, CRED_ENV_IV_LEN,
@@ -437,13 +553,7 @@ out:
     if (envelope) free(envelope);
     OPENSSL_cleanse(eph_secret, sizeof(eph_secret));
     OPENSSL_cleanse(aes_key, sizeof(aes_key));
-    OPENSSL_cleanse(oaep_label, sizeof(oaep_label));
     OPENSSL_cleanse(aad, sizeof(aad));
+    OPENSSL_cleanse(aad_hash, sizeof(aad_hash));
     return ret;
-}
-
-int encrypt_envelope_v3(EVP_PKEY *pkey, const char *rel_path, mode_t mode,
-                        const uint8_t *plaintext, size_t pt_len,
-                        uint8_t **out_buf, size_t *out_len) {
-    return encrypt_envelope_v3_multi(1, &pkey, rel_path, mode, plaintext, pt_len, out_buf, out_len);
 }

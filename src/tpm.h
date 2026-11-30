@@ -19,21 +19,20 @@ int tpm_init(const char *tcti, uint32_t handle, const char *pubkey_path);
 int tpm_check_health(void);
 
 /*
- * Unwraps an RSA-OAEP encrypted secret inside the hardware TPM using the pinned persistent key.
- * Parameter encryption dynamically negotiates AES-256-CFB with AES-128-CFB fallback.
- * Decrypted output is placed in a locked memory buffer in *out.
+ * Performs ECDH key exchange using TPM2_ECDH_ZGen with the pinned persistent ECC key.
+ * Takes the 64-byte uncompressed ephemeral public point (X || Y).
+ * Computes the shared point Z and writes its 32-byte X coordinate into shared_z_out.
+ * Transport session parameter encryption is used to protect Z across the bus.
  * Returns 0 on success, or negative errno on failure.
  */
-int tpm_unwrap(const uint8_t *in_data, size_t in_len,
-               const uint8_t oaep_label[33],
-               struct decrypted_node *out);
+int tpm_ecdh_zgen(const uint8_t eph_pubkey[64], uint8_t shared_z_out[32]);
 
 /*
- * Retrieve the SHA-256 fingerprint of the pinned host TPM RSA public modulus.
- * Populates digest_out with 32 bytes.
+ * Retrieve the 32-byte key_id = SHA-256(X || Y) of the pinned host TPM ECC public key.
+ * Populates key_id_out with 32 bytes.
  * Returns 0 on success, or negative errno on error.
  */
-int tpm_get_modulus_digest(uint8_t digest_out[32]);
+int tpm_get_key_id(uint8_t key_id_out[32]);
 
 /*
  * Validates a TCTI configuration string against allowed schemes and paths.
