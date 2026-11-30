@@ -87,6 +87,10 @@ static int write_all_fd(int fd, const void *buf, size_t len) {
     return 0;
 }
 
+#if defined(CRED_FUSE_TESTING) || defined(CRED_FUSE_ENABLE_SWTPM)
+#warning "Compiling INSECURE test build with privilege and TPM checks bypassed"
+#endif
+
 int main(int argc, char *argv[]) {
     prctl(PR_SET_DUMPABLE, 0);
     struct rlimit core_limit = {0, 0};

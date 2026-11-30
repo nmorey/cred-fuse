@@ -797,7 +797,15 @@ static void setup_supervisor_signals(pid_t worker_pid) {
     sigaction(SIGHUP, &sa, NULL);
 }
 
+#if defined(CRED_FUSE_TESTING) || defined(CRED_FUSE_ENABLE_SWTPM)
+#warning "Compiling INSECURE test build with privilege and TPM checks bypassed"
+#endif
+
 int main(int argc, char *argv[]) {
+#if defined(CRED_FUSE_TESTING) || defined(CRED_FUSE_ENABLE_SWTPM)
+    syslog(LOG_CRIT, "SECURITY WARNING: Running INSECURE test build (CRED_FUSE_TESTING/SWTPM) - NOT FOR PRODUCTION!");
+    fprintf(stderr, "SECURITY WARNING: Running INSECURE test build (CRED_FUSE_TESTING/SWTPM) - NOT FOR PRODUCTION!\n");
+#endif
     struct fuse_args args = FUSE_ARGS_INIT(argc, argv);
     struct fuse_session *se = NULL;
     struct fuse_cmdline_opts opts;
