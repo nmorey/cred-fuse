@@ -1144,7 +1144,10 @@ int main(int argc, char *argv[]) {
         _exit(1);
     }
 
+    (void)prctl(PR_SET_DUMPABLE, 0);
+
     atexit(cleanup_inodes);
+    atexit(tpm_cleanup);
 
     /* Run standard event loop */
     if (opts.singlethread) {
@@ -1182,6 +1185,7 @@ err_session:
 err_opts:
     free(opts.mountpoint);
 err_early:
+    tpm_cleanup();
     if (global_opts.source_dir_fd >= 0) {
         close(global_opts.source_dir_fd);
     }

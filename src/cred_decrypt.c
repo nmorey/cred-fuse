@@ -210,7 +210,8 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    size_t max_enc_size = (size_t)MAX_ALLOWED_FILE_SIZE + sizeof(struct cred_env_hdr);
+    size_t max_enc_size = (size_t)MAX_ALLOWED_FILE_SIZE + sizeof(struct cred_env_hdr) +
+                          (CRED_ENV_MAX_RECIPIENTS * sizeof(struct cred_env_v3_recipient));
     int read_res = read_all_stream(in_fd, &enc_buf, &enc_len, max_enc_size);
     if (read_res < 0) {
         if (read_res == -EFBIG) {
@@ -260,6 +261,7 @@ int main(int argc, char *argv[]) {
 
 cleanup:
     clean_decrypted_node(&out_node);
+    tpm_cleanup();
     if (enc_buf) {
         OPENSSL_cleanse(enc_buf, enc_len);
         free(enc_buf);

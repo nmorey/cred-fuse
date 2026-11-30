@@ -127,18 +127,24 @@ static int unwrap_key_aes256(const uint8_t kek[32], const uint8_t wrapped[40], u
     int outl = 0, total = 0;
     if (EVP_DecryptUpdate(ctx, out, &outl, wrapped, 40) <= 0) {
         EVP_CIPHER_CTX_free(ctx);
+        OPENSSL_cleanse(out, 32);
         return -EBADMSG;
     }
     total += outl;
 
     if (EVP_DecryptFinal_ex(ctx, out + total, &outl) <= 0) {
         EVP_CIPHER_CTX_free(ctx);
+        OPENSSL_cleanse(out, 32);
         return -EBADMSG;
     }
     total += outl;
     EVP_CIPHER_CTX_free(ctx);
 
-    return (total == 32) ? 0 : -EBADMSG;
+    if (total != 32) {
+        OPENSSL_cleanse(out, 32);
+        return -EBADMSG;
+    }
+    return 0;
 }
 
 static int format_credential_aad_v3(uint8_t *buf, size_t buf_sz, size_t *aad_len_out,
@@ -345,6 +351,7 @@ int decrypt_envelope_v3(const uint8_t *enc_data, size_t enc_len,
     r = unwrap_key_aes256(kek, matched_recip->wrapped_secret, eph_secret);
     OPENSSL_cleanse(kek, sizeof(kek));
     if (r < 0) {
+        OPENSSL_cleanse(eph_secret, sizeof(eph_secret));
         OPENSSL_cleanse(aad, sizeof(aad));
         return r;
     }
@@ -394,7 +401,7 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
     }
 
     size_t total_len = header_len + pt_len;
-    uint8_t *envelope = malloc(total_len);
+    uint8_t *envelope = calloc(1, total_len);
     if (!envelope) {
         return -ENOMEM;
     }
@@ -550,7 +557,10 @@ int encrypt_envelope_v3_multi(size_t num_recipients, EVP_PKEY **pkeys,
 
 out:
     if (cctx) EVP_CIPHER_CTX_free(cctx);
-    if (envelope) free(envelope);
+    if (envelope) {
+        OPENSSL_cleanse(envelope, total_len);
+        free(envelope);
+    }
     OPENSSL_cleanse(eph_secret, sizeof(eph_secret));
     OPENSSL_cleanse(aes_key, sizeof(aes_key));
     OPENSSL_cleanse(aad, sizeof(aad));
