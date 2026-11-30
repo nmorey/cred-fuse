@@ -514,14 +514,25 @@ int tpm_ecdh_zgen(const uint8_t eph_pubkey[TPM2_ECC256_POINT_BYTES], uint8_t sha
                                NULL, TPM2_SE_HMAC, &symmetric, TPM2_ALG_SHA256,
                                &session_handle);
     if (rc != TSS2_RC_SUCCESS && aes_bits == 256) {
-        /* Discrete TPMs often support only 128-bit AES for transport auth sessions */
-        symmetric.keyBits.aes = 128;
-        rc = Esys_StartAuthSession(esys_ctx, key_handle, ESYS_TR_NONE,
-                                   ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
-                                   NULL, TPM2_SE_HMAC, &symmetric, TPM2_ALG_SHA256,
-                                   &session_handle);
-        if (rc == TSS2_RC_SUCCESS) {
-            __atomic_store_n(&pinned_key.session_aes_bits, 128, __ATOMIC_RELEASE);
+        TSS2_RC base_rc = rc & ~TPM2_RC_N_MASK;
+        int is_unsupported_cipher = ((rc & TPM2_RC_FMT1) &&
+                                     (base_rc == TPM2_RC_SYMMETRIC ||
+                                      base_rc == TPM2_RC_KEY_SIZE ||
+                                      base_rc == TPM2_RC_VALUE)) ||
+                                    (rc == TPM2_RC_SYMMETRIC ||
+                                     rc == TPM2_RC_KEY_SIZE ||
+                                     rc == TPM2_RC_VALUE);
+        if (is_unsupported_cipher) {
+            /* Discrete TPMs often support only 128-bit AES for transport auth sessions */
+            syslog(LOG_WARNING, "TPM does not support AES-256 parameter encryption (0x%x); falling back to AES-128", rc);
+            symmetric.keyBits.aes = 128;
+            rc = Esys_StartAuthSession(esys_ctx, key_handle, ESYS_TR_NONE,
+                                       ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+                                       NULL, TPM2_SE_HMAC, &symmetric, TPM2_ALG_SHA256,
+                                       &session_handle);
+            if (rc == TSS2_RC_SUCCESS) {
+                __atomic_store_n(&pinned_key.session_aes_bits, 128, __ATOMIC_RELEASE);
+            }
         }
     } else if (rc == TSS2_RC_SUCCESS && cached_bits == 0) {
         __atomic_store_n(&pinned_key.session_aes_bits, 256, __ATOMIC_RELEASE);
