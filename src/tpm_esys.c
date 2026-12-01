@@ -517,14 +517,17 @@ int tpm_ecdh_zgen(const uint8_t eph_pubkey[TPM2_ECC256_POINT_BYTES], uint8_t sha
                                NULL, TPM2_SE_HMAC, &symmetric, TPM2_ALG_SHA256,
                                &session_handle);
     if (rc != TSS2_RC_SUCCESS && aes_bits == 256) {
-        TSS2_RC base_rc = rc & ~TPM2_RC_N_MASK;
-        int is_unsupported_cipher = ((rc & TPM2_RC_FMT1) &&
-                                     (base_rc == TPM2_RC_SYMMETRIC ||
-                                      base_rc == TPM2_RC_KEY_SIZE ||
-                                      base_rc == TPM2_RC_VALUE)) ||
-                                    (rc == TPM2_RC_SYMMETRIC ||
-                                     rc == TPM2_RC_KEY_SIZE ||
-                                     rc == TPM2_RC_VALUE);
+        TSS2_RC_INFO rc_info;
+        Tss2_RC_DecodeInfo(rc, &rc_info);
+        TSS2_RC base_rc = (rc & TPM2_RC_FMT1) ? (TPM2_RC_FMT1 | (rc & 0x03F)) : rc;
+        int is_unsupported_cipher = (rc_info.error == TPM2_RC_SYMMETRIC ||
+                                     rc_info.error == TPM2_RC_KEY_SIZE ||
+                                     rc_info.error == TPM2_RC_VALUE ||
+                                     rc_info.error == TPM2_RC_MODE ||
+                                     base_rc == TPM2_RC_SYMMETRIC ||
+                                     base_rc == TPM2_RC_KEY_SIZE ||
+                                     base_rc == TPM2_RC_VALUE ||
+                                     base_rc == TPM2_RC_MODE);
         if (is_unsupported_cipher) {
             /* Discrete TPMs often support only 128-bit AES for transport auth sessions */
             syslog(LOG_WARNING, "TPM does not support AES-256 parameter encryption (0x%x); falling back to AES-128", rc);
@@ -570,10 +573,13 @@ int tpm_ecdh_zgen(const uint8_t eph_pubkey[TPM2_ECC256_POINT_BYTES], uint8_t sha
 
     if (rc != TSS2_RC_SUCCESS || !out_point) {
         syslog(LOG_ERR, "tpm_ecdh_zgen: Esys_ECDH_ZGen failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
-        TSS2_RC base_rc = rc & ~TPM2_RC_N_MASK;
-        if ((rc & TPM2_RC_FMT1) ? (base_rc == TPM2_RC_AUTH_FAIL) : (rc == TPM2_RC_LOCKOUT)) {
+        TSS2_RC_INFO rc_info;
+        Tss2_RC_DecodeInfo(rc, &rc_info);
+        TSS2_RC base_rc = (rc & TPM2_RC_FMT1) ? (TPM2_RC_FMT1 | (rc & 0x03F)) : rc;
+        if (rc_info.error == TPM2_RC_AUTH_FAIL || rc_info.error == TPM2_RC_LOCKOUT ||
+            base_rc == TPM2_RC_AUTH_FAIL || base_rc == TPM2_RC_LOCKOUT) {
             ret_err = -EKEYREJECTED;
-        } else if (rc == TPM2_RC_RETRY || rc == TPM2_RC_OBJECT_MEMORY || rc == TPM2_RC_SESSION_MEMORY ||
+        } else if (rc_info.error == TPM2_RC_RETRY || rc_info.error == TPM2_RC_OBJECT_MEMORY || rc_info.error == TPM2_RC_SESSION_MEMORY ||
                    rc == TSS2_ESYS_RC_TRY_AGAIN || rc == TSS2_TCTI_RC_TRY_AGAIN) {
             ret_err = -EAGAIN;
         } else if (rc == TSS2_ESYS_RC_IO_ERROR || rc == TSS2_TCTI_RC_IO_ERROR || rc == TSS2_TCTI_RC_NO_CONNECTION) {
