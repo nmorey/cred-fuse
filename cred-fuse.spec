@@ -15,7 +15,7 @@
 # Please submit bugfixes or comments via https://bugs.opensuse.org/
 #
 
-%define         git_ver %{nil}
+%{!?git_ver: %define git_ver %{nil}}
 Name:           cred-fuse
 Version:        3.0
 Release:        0

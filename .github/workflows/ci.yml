@@ -8,9 +8,10 @@ on:
 
 jobs:
   build:
+    name: Ubuntu Unit & Insecure Test Build
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Install dependencies
       run: |
@@ -27,3 +28,56 @@ jobs:
       run: |
         cd build
         ctest -V
+
+  rpm-e2e:
+    name: openSUSE RPM Build & Mounted FS Test
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Setup Kernel Virtual TPM on Host
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y swtpm swtpm-tools
+
+        sudo modprobe fuse
+        sudo modprobe tpm_vtpm_proxy || {
+          sudo apt-get install -y linux-modules-extra-$(uname -r) || true
+          sudo modprobe tpm_vtpm_proxy
+        }
+
+        mkdir -p /tmp/tpmstate
+        sudo swtpm chardev \
+          -d \
+          --vtpm-proxy \
+          --tpmstate dir=/tmp/tpmstate \
+          --tpm2 \
+          --pid file=/tmp/swtpm.pid
+
+        for i in {1..20}; do
+          if [ -c /dev/tpmrm0 ]; then
+            echo "Successfully initialized /dev/tpmrm0"
+            break
+          fi
+          sleep 0.5
+        done
+
+        if [ ! -c /dev/tpmrm0 ]; then
+          echo "Error: /dev/tpmrm0 was not created by tpm_vtpm_proxy" >&2
+          exit 1
+        fi
+
+        sudo chmod 666 /dev/tpm* /dev/tpmrm* /dev/fuse
+
+    - name: Run RPM Build & Mount Integration Test in openSUSE
+      run: |
+        docker run --privileged --rm \
+          -v /dev:/dev \
+          -v "${{ github.workspace }}":/src \
+          -w /src \
+          registry.opensuse.org/opensuse/tumbleweed:latest \
+          ./tests/test_rpm_e2e.sh
+
