@@ -738,22 +738,55 @@ static int drop_privileges(void) {
      * and bounding sets.
      * Shutdown cleanup (audit rules and unmounting) is handled by the isolated supervisor process.
      */
-    uint64_t eff_mask = (1ULL << CAP_DAC_READ_SEARCH) |
-                        (1ULL << CAP_AUDIT_WRITE);
-    uint64_t perm_mask = eff_mask;
-
-    for (int cap = 0; cap <= CAP_LAST_CAP; cap++) {
-        if (cap < 64 && (perm_mask & (1ULL << cap))) {
-            continue;
-        }
-        if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0 && errno != EINVAL) {
-            syslog(LOG_ERR, "Failed to drop capability %d from bounding set: %s", cap, strerror(errno));
+    /*
+     * Post-setresuid, permitted capabilities are preserved via PR_SET_KEEPCAPS,
+     * but the effective capability set is cleared by the kernel.
+     * Temporarily raise CAP_DAC_READ_SEARCH, CAP_AUDIT_WRITE, and CAP_SETPCAP
+     * to allow bounding set restriction and securebits locking.
+     */
+    uint64_t init_mask = (1ULL << CAP_DAC_READ_SEARCH) |
+                         (1ULL << CAP_AUDIT_WRITE) |
+                         (1ULL << CAP_SETPCAP);
+    if (set_process_caps(init_mask, init_mask) != 0) {
+        /* If CAP_SETPCAP was not in permitted set (e.g. stripped by container/systemd),
+         * fall back to raising only operational capabilities */
+        init_mask = (1ULL << CAP_DAC_READ_SEARCH) | (1ULL << CAP_AUDIT_WRITE);
+        if (set_process_caps(init_mask, init_mask) != 0) {
+            syslog(LOG_ERR, "Failed to set process capabilities: %s", strerror(errno));
             return -1;
         }
     }
 
-    if (set_process_caps(eff_mask, perm_mask) != 0) {
-        syslog(LOG_ERR, "Failed to set process capabilities: %s", strerror(errno));
+    uint64_t final_mask = (1ULL << CAP_DAC_READ_SEARCH) |
+                          (1ULL << CAP_AUDIT_WRITE);
+
+    for (int cap = 0; cap <= CAP_LAST_CAP; cap++) {
+        if (cap < 64 && (final_mask & (1ULL << cap))) {
+            continue;
+        }
+        if (prctl(PR_CAPBSET_READ, cap, 0, 0, 0) <= 0) {
+            continue;
+        }
+        if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0) {
+            syslog(LOG_WARNING, "Warning: Worker failed to drop capability %d from bounding set: %s", cap, strerror(errno));
+            if (errno == EPERM) {
+                break;
+            }
+        }
+    }
+
+#ifdef SECBIT_NOROOT
+    if (prctl(PR_SET_SECUREBITS,
+              SECBIT_NOROOT | SECBIT_NOROOT_LOCKED |
+              SECBIT_NO_SETUID_FIXUP | SECBIT_NO_SETUID_FIXUP_LOCKED,
+              0, 0, 0) != 0 && errno != EPERM) {
+        syslog(LOG_WARNING, "Warning: Worker failed to set securebits: %s", strerror(errno));
+    }
+#endif
+
+    /* Drop CAP_SETPCAP from permitted and effective sets, keeping only final operational caps */
+    if (set_process_caps(final_mask, final_mask) != 0) {
+        syslog(LOG_ERR, "Failed to set final worker process capabilities: %s", strerror(errno));
         return -1;
     }
 
@@ -765,13 +798,6 @@ static int drop_privileges(void) {
     }
 
     (void)prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0);
-
-#ifdef SECBIT_NOROOT
-    (void)prctl(PR_SET_SECUREBITS,
-                SECBIT_NOROOT | SECBIT_NOROOT_LOCKED |
-                SECBIT_NO_SETUID_FIXUP | SECBIT_NO_SETUID_FIXUP_LOCKED,
-                0, 0, 0);
-#endif
 
     return 0;
 }
@@ -1100,8 +1126,14 @@ int main(int argc, char *argv[]) {
                 if (cap < 64 && (sup_mask & (1ULL << cap))) {
                     continue;
                 }
-                if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0 && errno != EINVAL) {
+                if (prctl(PR_CAPBSET_READ, cap, 0, 0, 0) <= 0) {
+                    continue;
+                }
+                if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0) {
                     syslog(LOG_WARNING, "Warning: Supervisor failed to drop cap %d: %s", cap, strerror(errno));
+                    if (errno == EPERM) {
+                        break;
+                    }
                 }
             }
             (void)set_process_caps(sup_mask, sup_mask);
@@ -1189,7 +1221,7 @@ int main(int argc, char *argv[]) {
         syslog(LOG_WARNING, "Warning: Failed to lock memory in daemon (mlockall: %s). Falling back to individual mlock calls.",
                strerror(errno));
 #else
-        syslog(LOG_ERR, "Fatal: Failed to lock memory in daemon (mlockall: %s). Refusing to run with unlocked memory.",
+        syslog(LOG_ERR, "Fatal: Failed to lock memory in daemon (mlockall: %s). Refusing to run with unlocked memory (verify CAP_IPC_LOCK or LimitMEMLOCK=infinity).",
                strerror(errno));
         cleanup_inodes();
         tpm_cleanup();
