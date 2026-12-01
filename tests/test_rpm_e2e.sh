@@ -63,7 +63,7 @@ echo "Computed git_ver: '${GIT_VER}'"
 echo "Tarball version: $FULL_VER"
 
 # 5. Prepare RPM build environment
-TOPDIR="/root/rpmbuild"
+TOPDIR=$(rpm --eval '%{_topdir}')
 mkdir -p "${TOPDIR}/SOURCES" "${TOPDIR}/SPECS" "${TOPDIR}/BUILD" "${TOPDIR}/RPMS" "${TOPDIR}/SRPMS"
 
 TARBALL="${TOPDIR}/SOURCES/cred-fuse-${FULL_VER}.tar.gz"
@@ -91,7 +91,7 @@ fi
 
 # 7. Build RPM
 echo "Building RPM package..."
-RPMBUILD_ARGS=()
+RPMBUILD_ARGS=(--define "_topdir ${TOPDIR}")
 if [ -n "$GIT_VER" ]; then
     RPMBUILD_ARGS+=(--define "git_ver ${GIT_VER}")
 fi
