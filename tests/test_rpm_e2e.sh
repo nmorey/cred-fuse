@@ -72,12 +72,21 @@ git archive --format=tar.gz --prefix="cred-fuse-${FULL_VER}/" HEAD -o "$TARBALL"
 
 cp "$SPEC_FILE" "${TOPDIR}/SPECS/"
 
-# 6. Install Build Dependencies
-echo "Installing build dependencies..."
+# 6. Install Build Dependencies (if not already satisfied)
+echo "Checking build dependencies..."
 if command -v zypper >/dev/null 2>&1; then
-    zypper --non-interactive in -y --no-recommends \
-        rpm-build rpmlint git-core util-linux \
-        $(rpmspec -q --buildrequires "${TOPDIR}/SPECS/${SPEC_FILE}")
+    MISSING_PKGS=()
+    for pkg in rpm-build rpmlint git-core util-linux tar shadow systemd $(rpmspec -q --buildrequires "${TOPDIR}/SPECS/${SPEC_FILE}"); do
+        if ! rpm -q --whatprovides "$pkg" >/dev/null 2>&1; then
+            MISSING_PKGS+=("$pkg")
+        fi
+    done
+    if [ ${#MISSING_PKGS[@]} -gt 0 ]; then
+        echo "Installing missing dependencies: ${MISSING_PKGS[*]}..."
+        zypper --non-interactive in -y --no-recommends "${MISSING_PKGS[@]}"
+    else
+        echo "All build dependencies are already satisfied in container image."
+    fi
 fi
 
 # 7. Build RPM

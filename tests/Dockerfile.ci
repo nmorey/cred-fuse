@@ -1,0 +1,9 @@
+FROM registry.opensuse.org/opensuse/tumbleweed:latest
+
+COPY cred-fuse.spec /tmp/cred-fuse.spec
+
+RUN zypper --non-interactive in -y --no-recommends \
+      rpm-build rpmlint git-core util-linux tar shadow systemd \
+      $(rpmspec -q --buildrequires /tmp/cred-fuse.spec) && \
+    zypper clean -a && \
+    rm -f /tmp/cred-fuse.spec
