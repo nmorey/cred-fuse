@@ -102,7 +102,7 @@ Before mounting or decrypting, provision an ECC NIST P-256 persistent decryption
 tpm2_createprimary -c primary.ctx
 
 # 2. Create the ECC NIST P-256 decryption key
-tpm2_create -C primary.ctx -G ecc256:nist_p256 \
+tpm2_create -C primary.ctx -G ecc256 \
   -a 'decrypt|fixedtpm|fixedparent|sensitivedataorigin|userwithauth|noda' \
   -u pub.key -r priv.key
 
