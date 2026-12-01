@@ -29,7 +29,7 @@ BuildRequires:  gcc
 BuildRequires:  pkgconfig
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  pkgconfig(fuse3)
-BuildRequires:  pkgconfig(libcrypto)
+BuildRequires:  libopenssl-devel
 BuildRequires:  pkgconfig(tss2-esys)
 BuildRequires:  pkgconfig(tss2-mu)
 BuildRequires:  pkgconfig(tss2-rc)
