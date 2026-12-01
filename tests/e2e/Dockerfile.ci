@@ -2,7 +2,7 @@ FROM registry.opensuse.org/opensuse/tumbleweed:latest
 
 # 1. Install base packaging and system tooling first (provides rpmspec)
 RUN zypper --non-interactive in -y --no-recommends \
-      rpm-build rpmlint git-core util-linux tar shadow systemd && \
+      rpm-build rpmlint git-core util-linux tar shadow systemd udev && \
     zypper clean -a
 
 # 2. Copy spec file to parse build dependencies dynamically

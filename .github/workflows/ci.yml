@@ -79,7 +79,7 @@ jobs:
       uses: docker/build-push-action@v5
       with:
         context: .
-        file: tests/Dockerfile.ci
+        file: tests/e2e/Dockerfile.ci
         tags: cred-fuse-ci:latest
         load: true
         cache-from: type=gha
@@ -87,10 +87,26 @@ jobs:
 
     - name: Run RPM Build & Mount Integration Test in openSUSE
       run: |
-        docker run --privileged --rm \
+        docker run -d --name cred-fuse-systemd \
+          --privileged \
+          --cgroupns=host \
+          -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
           -v /dev:/dev \
           -v "${{ github.workspace }}":/src \
           -w /src \
           cred-fuse-ci:latest \
-          ./tests/test_rpm_e2e.sh
+          /sbin/init
+
+        for i in {1..20}; do
+          STATE=$(docker exec cred-fuse-systemd systemctl is-system-running 2>/dev/null || true)
+          if [[ "$STATE" =~ ^(running|degraded)$ ]]; then
+            echo "systemd is ready ($STATE)"
+            break
+          fi
+          sleep 0.5
+        done
+
+        docker exec cred-fuse-systemd ./tests/e2e/run.sh --distro rpm --fixtures direct,systemd
+        docker stop -t 2 cred-fuse-systemd
+        docker rm -f cred-fuse-systemd
 

@@ -90,15 +90,15 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
     target_compile_definitions(cred-decrypt PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
 
     enable_testing()
-    add_executable(test_envelope_inspect tests/test_envelope_inspect.c src/secure_mem.c src/pubkey.c ${ENVELOPE_SOURCES})
+    add_executable(test_envelope_inspect tests/mock/test_envelope_inspect.c src/secure_mem.c src/pubkey.c ${ENVELOPE_SOURCES})
     target_include_directories(test_envelope_inspect PRIVATE src ${OPENSSL_INCLUDE_DIR} ${TSS2_MU_INCLUDE_DIRS})
     target_link_libraries(test_envelope_inspect PRIVATE OpenSSL::Crypto ${TSS2_MU_LIBRARIES})
     add_test(NAME test_envelope_inspect COMMAND test_envelope_inspect)
 
-    add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(test_setup PROPERTIES FIXTURES_SETUP tpm_fuse_fixture)
 
-    add_test(NAME test_cleanup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cleanup.sh ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME test_cleanup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock/test_cleanup.sh ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(test_cleanup PROPERTIES FIXTURES_CLEANUP tpm_fuse_fixture)
 
     set(subtests
@@ -120,7 +120,7 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
     )
 
     foreach(subtest ${subtests})
-        add_test(NAME ${subtest} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/${subtest}.sh $<TARGET_FILE:mount.cred-fuse> ${CMAKE_CURRENT_BINARY_DIR})
+        add_test(NAME ${subtest} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock/${subtest}.sh $<TARGET_FILE:mount.cred-fuse> ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(${subtest} PROPERTIES
             FIXTURES_REQUIRED tpm_fuse_fixture
             RUN_SERIAL TRUE

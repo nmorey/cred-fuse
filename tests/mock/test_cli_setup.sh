@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 
-SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source "${SOURCE_DIR}/tests/common.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/common.sh"
 
 FUSE_EXE="$1"
 BINARY_DIR="$2"
