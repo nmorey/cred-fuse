@@ -606,3 +606,317 @@ void tpm_cleanup(void) {
     }
     pthread_mutex_unlock(&pinned_key.lock);
 }
+
+int tpm_setup_key(const char *tcti, uint32_t handle, const char *owner_auth, const char *out_pubkey_path) {
+    if (!out_pubkey_path || *out_pubkey_path == '\0') {
+        fprintf(stderr, "Error: Output public key path is required.\n");
+        return -EINVAL;
+    }
+
+    if (handle < 0x81000000UL || handle > 0x81FFFFFFUL) {
+        fprintf(stderr, "Error: Invalid TPM handle 0x%08x (must be in range 0x81000000 - 0x81FFFFFF).\n", handle);
+        return -EINVAL;
+    }
+
+    const char *tcti_str = tcti ? tcti : "device:/dev/tpmrm0";
+    if (!validate_tcti(tcti_str)) {
+        fprintf(stderr, "Error: Invalid or disallowed TCTI configuration '%s'.\n", tcti_str);
+        return -EINVAL;
+    }
+
+    init_secure_mem();
+
+    TSS2_RC rc;
+    TSS2_TCTI_CONTEXT *tcti_ctx = NULL;
+    ESYS_CONTEXT *esys_ctx = NULL;
+
+    rc = Tss2_TctiLdr_Initialize(tcti_str, &tcti_ctx);
+    if (rc != TSS2_RC_SUCCESS) {
+        syslog(LOG_ERR, "tpm_setup_key: Tss2_TctiLdr_Initialize failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        fprintf(stderr, "Error: Failed to connect to TPM (TCTI '%s'): %s (0x%x)\n", tcti_str, Tss2_RC_Decode(rc), rc);
+        return -ENODEV;
+    }
+
+    rc = Esys_Initialize(&esys_ctx, tcti_ctx, NULL);
+    if (rc != TSS2_RC_SUCCESS) {
+        syslog(LOG_ERR, "tpm_setup_key: Esys_Initialize failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        fprintf(stderr, "Error: Failed to initialize ESYS context: %s (0x%x)\n", Tss2_RC_Decode(rc), rc);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+        return -ENODEV;
+    }
+    Esys_SetTimeout(esys_ctx, TPM_TIMEOUT_MS);
+
+    // Set Owner authorization if provided
+    TPM2B_AUTH auth_val = {0};
+    if (owner_auth && *owner_auth) {
+        size_t auth_len = strlen(owner_auth);
+        if (auth_len > sizeof(auth_val.buffer)) {
+            fprintf(stderr, "Error: Owner authorization string is too long (max %zu bytes).\n", sizeof(auth_val.buffer));
+            Esys_Finalize(&esys_ctx);
+            Tss2_TctiLdr_Finalize(&tcti_ctx);
+            return -EINVAL;
+        }
+        auth_val.size = (uint16_t)auth_len;
+        memcpy(auth_val.buffer, owner_auth, auth_len);
+    }
+    rc = Esys_TR_SetAuth(esys_ctx, ESYS_TR_RH_OWNER, &auth_val);
+    OPENSSL_cleanse(&auth_val, sizeof(auth_val));
+    if (rc != TSS2_RC_SUCCESS) {
+        syslog(LOG_ERR, "tpm_setup_key: Esys_TR_SetAuth failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        fprintf(stderr, "Error: Failed to set Owner authorization: %s (0x%x)\n", Tss2_RC_Decode(rc), rc);
+        Esys_Finalize(&esys_ctx);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+        return -EPERM;
+    }
+
+    // Probe persistent handle
+    TPMS_CAPABILITY_DATA *cap_data = NULL;
+    TPMI_YES_NO more_data = 0;
+    rc = Esys_GetCapability(esys_ctx, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE,
+                            TPM2_CAP_HANDLES, handle, 1, &more_data, &cap_data);
+    if (rc != TSS2_RC_SUCCESS) {
+        syslog(LOG_ERR, "tpm_setup_key: Esys_GetCapability failed for handle 0x%08x: %s (0x%x)", handle, Tss2_RC_Decode(rc), rc);
+        fprintf(stderr, "Error: Failed to query TPM capabilities: %s (0x%x)\n", Tss2_RC_Decode(rc), rc);
+        Esys_Finalize(&esys_ctx);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+        return -ENODEV;
+    }
+
+    int handle_exists = (cap_data && cap_data->data.handles.count > 0 && cap_data->data.handles.handle[0] == handle);
+    Esys_Free(cap_data);
+
+    if (handle_exists) {
+        ESYS_TR key_tr = ESYS_TR_NONE;
+        rc = Esys_TR_FromTPMPublic(esys_ctx, handle, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &key_tr);
+        if (rc != TSS2_RC_SUCCESS) {
+            syslog(LOG_ERR, "tpm_setup_key: Esys_TR_FromTPMPublic failed for handle 0x%08x: %s (0x%x)", handle, Tss2_RC_Decode(rc), rc);
+            fprintf(stderr, "Error: Failed to reference existing TPM handle 0x%08x: %s (0x%x)\n", handle, Tss2_RC_Decode(rc), rc);
+            Esys_Finalize(&esys_ctx);
+            Tss2_TctiLdr_Finalize(&tcti_ctx);
+            return -ENODEV;
+        }
+
+        TPM2B_PUBLIC *out_public = NULL;
+        TPM2B_NAME *out_name = NULL;
+        rc = Esys_ReadPublic(esys_ctx, key_tr, ESYS_TR_NONE, ESYS_TR_NONE, ESYS_TR_NONE, &out_public, &out_name, NULL);
+        Esys_TR_Close(esys_ctx, &key_tr);
+
+        if (rc != TSS2_RC_SUCCESS || !out_public) {
+            syslog(LOG_ERR, "tpm_setup_key: Esys_ReadPublic failed for handle 0x%08x: %s (0x%x)", handle, Tss2_RC_Decode(rc), rc);
+            fprintf(stderr, "Error: Failed to read public area of TPM handle 0x%08x: %s (0x%x)\n", handle, Tss2_RC_Decode(rc), rc);
+            Esys_Free(out_public);
+            Esys_Free(out_name);
+            Esys_Finalize(&esys_ctx);
+            Tss2_TctiLdr_Finalize(&tcti_ctx);
+            return -ENODEV;
+        }
+
+        TPMA_OBJECT req_attrs = TPMA_OBJECT_FIXEDTPM |
+                                TPMA_OBJECT_FIXEDPARENT |
+                                TPMA_OBJECT_SENSITIVEDATAORIGIN |
+                                TPMA_OBJECT_DECRYPT |
+                                TPMA_OBJECT_NODA;
+
+        int is_valid = 1;
+        if (out_public->publicArea.type != TPM2_ALG_ECC ||
+            out_public->publicArea.parameters.eccDetail.curveID != TPM2_ECC_NIST_P256) {
+            is_valid = 0;
+        }
+        if ((out_public->publicArea.objectAttributes & req_attrs) != req_attrs) {
+            is_valid = 0;
+        }
+        if (out_public->publicArea.objectAttributes & TPMA_OBJECT_RESTRICTED) {
+            is_valid = 0;
+        }
+        if (out_public->publicArea.unique.ecc.x.size != 32 ||
+            out_public->publicArea.unique.ecc.y.size != 32) {
+            is_valid = 0;
+        }
+
+        if (!is_valid) {
+            Esys_Free(out_public);
+            Esys_Free(out_name);
+            Esys_Finalize(&esys_ctx);
+            Tss2_TctiLdr_Finalize(&tcti_ctx);
+
+            fprintf(stderr,
+                    "Error: TPM handle 0x%08x is already occupied by an incompatible object.\n"
+                    "cred-decrypt will never evict an existing key automatically.\n"
+                    "To use this handle, an administrator must manually evict it:\n"
+                    "  tpm2_evictcontrol -C o -c 0x%08x\n",
+                    handle, handle);
+            return -EEXIST;
+        }
+
+        uint8_t point[TPM2_ECC256_POINT_BYTES];
+        memcpy(point, out_public->publicArea.unique.ecc.x.buffer, 32);
+        memcpy(point + 32, out_public->publicArea.unique.ecc.y.buffer, 32);
+        Esys_Free(out_public);
+        Esys_Free(out_name);
+
+        Esys_Finalize(&esys_ctx);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+
+        int exp_res = export_ecc_pubkey_pem(point, out_pubkey_path);
+        if (exp_res == 1) {
+            printf("TPM handle 0x%08x is already provisioned and public key matches %s. Nothing to do.\n",
+                   handle, out_pubkey_path);
+            return 0;
+        } else if (exp_res == 0) {
+            printf("TPM handle 0x%08x is already provisioned with a valid ECC key. Public key exported to %s.\n",
+                   handle, out_pubkey_path);
+            return 0;
+        } else if (exp_res == -EEXIST) {
+            fprintf(stderr,
+                    "Error: Public key file '%s' already exists and differs from the key in TPM handle 0x%08x.\n"
+                    "cred-decrypt will not overwrite existing files. Please inspect and remove it manually if intended.\n",
+                    out_pubkey_path, handle);
+            return -EEXIST;
+        } else {
+            fprintf(stderr, "Error: Failed to export public key to '%s': %s\n", out_pubkey_path, strerror(-exp_res));
+            return exp_res;
+        }
+    }
+
+    // Handle is empty: check if output file already exists before touching TPM
+    if (access(out_pubkey_path, F_OK) == 0) {
+        fprintf(stderr,
+                "Error: Destination file '%s' already exists, but TPM handle 0x%08x is not provisioned.\n"
+                "Refusing to generate a new key over an existing public key file.\n"
+                "Please remove or rename '%s' manually.\n",
+                out_pubkey_path, handle, out_pubkey_path);
+        Esys_Finalize(&esys_ctx);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+        return -EEXIST;
+    }
+
+    // Step 1: Create Primary Storage Root Key (SRK)
+    TPM2B_SENSITIVE_CREATE in_sensitive = {0};
+    TPM2B_DATA outside_info = { .size = 0 };
+    TPML_PCR_SELECTION creation_pcr = { .count = 0 };
+
+    TPM2B_PUBLIC primary_in_public = {0};
+    primary_in_public.publicArea.type = TPM2_ALG_ECC;
+    primary_in_public.publicArea.nameAlg = TPM2_ALG_SHA256;
+    primary_in_public.publicArea.objectAttributes = TPMA_OBJECT_RESTRICTED |
+                                                   TPMA_OBJECT_DECRYPT |
+                                                   TPMA_OBJECT_FIXEDTPM |
+                                                   TPMA_OBJECT_FIXEDPARENT |
+                                                   TPMA_OBJECT_SENSITIVEDATAORIGIN |
+                                                   TPMA_OBJECT_USERWITHAUTH;
+    primary_in_public.publicArea.parameters.eccDetail.symmetric.algorithm = TPM2_ALG_AES;
+    primary_in_public.publicArea.parameters.eccDetail.symmetric.keyBits.aes = 128;
+    primary_in_public.publicArea.parameters.eccDetail.symmetric.mode.aes = TPM2_ALG_CFB;
+    primary_in_public.publicArea.parameters.eccDetail.scheme.scheme = TPM2_ALG_NULL;
+    primary_in_public.publicArea.parameters.eccDetail.curveID = TPM2_ECC_NIST_P256;
+    primary_in_public.publicArea.parameters.eccDetail.kdf.scheme = TPM2_ALG_NULL;
+
+    ESYS_TR primary_handle = ESYS_TR_NONE;
+    TPM2B_PUBLIC *primary_out_public = NULL;
+
+    rc = Esys_CreatePrimary(esys_ctx, ESYS_TR_RH_OWNER, ESYS_TR_PASSWORD,
+                            ESYS_TR_NONE, ESYS_TR_NONE,
+                            &in_sensitive, &primary_in_public,
+                            &outside_info, &creation_pcr,
+                            &primary_handle, &primary_out_public, NULL, NULL, NULL);
+    if (rc != TSS2_RC_SUCCESS) {
+        syslog(LOG_ERR, "tpm_setup_key: Esys_CreatePrimary failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        fprintf(stderr, "Error: Failed to create primary storage key in TPM: %s (0x%x)\n", Tss2_RC_Decode(rc), rc);
+        Esys_Finalize(&esys_ctx);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+        return -EIO;
+    }
+    Esys_Free(primary_out_public);
+
+    // Step 2: Create child ECC decryption key
+    TPM2B_PUBLIC child_in_public = {0};
+    child_in_public.publicArea.type = TPM2_ALG_ECC;
+    child_in_public.publicArea.nameAlg = TPM2_ALG_SHA256;
+    child_in_public.publicArea.objectAttributes = TPMA_OBJECT_DECRYPT |
+                                                 TPMA_OBJECT_FIXEDTPM |
+                                                 TPMA_OBJECT_FIXEDPARENT |
+                                                 TPMA_OBJECT_SENSITIVEDATAORIGIN |
+                                                 TPMA_OBJECT_USERWITHAUTH |
+                                                 TPMA_OBJECT_NODA;
+    child_in_public.publicArea.parameters.eccDetail.symmetric.algorithm = TPM2_ALG_NULL;
+    child_in_public.publicArea.parameters.eccDetail.scheme.scheme = TPM2_ALG_NULL;
+    child_in_public.publicArea.parameters.eccDetail.curveID = TPM2_ECC_NIST_P256;
+    child_in_public.publicArea.parameters.eccDetail.kdf.scheme = TPM2_ALG_NULL;
+
+    TPM2B_PRIVATE *out_private = NULL;
+    TPM2B_PUBLIC *out_child_public = NULL;
+
+    rc = Esys_Create(esys_ctx, primary_handle, ESYS_TR_PASSWORD,
+                     ESYS_TR_NONE, ESYS_TR_NONE,
+                     &in_sensitive, &child_in_public,
+                     &outside_info, &creation_pcr,
+                     &out_private, &out_child_public, NULL, NULL, NULL);
+    if (rc != TSS2_RC_SUCCESS) {
+        syslog(LOG_ERR, "tpm_setup_key: Esys_Create failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        fprintf(stderr, "Error: Failed to create ECC decryption key in TPM: %s (0x%x)\n", Tss2_RC_Decode(rc), rc);
+        Esys_FlushContext(esys_ctx, primary_handle);
+        Esys_Finalize(&esys_ctx);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+        return -EIO;
+    }
+
+    // Step 3: Load child key
+    ESYS_TR child_handle = ESYS_TR_NONE;
+    rc = Esys_Load(esys_ctx, primary_handle, ESYS_TR_PASSWORD,
+                   ESYS_TR_NONE, ESYS_TR_NONE,
+                   out_private, out_child_public, &child_handle);
+    if (rc != TSS2_RC_SUCCESS) {
+        syslog(LOG_ERR, "tpm_setup_key: Esys_Load failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        fprintf(stderr, "Error: Failed to load ECC decryption key into TPM: %s (0x%x)\n", Tss2_RC_Decode(rc), rc);
+        Esys_Free(out_private);
+        Esys_Free(out_child_public);
+        Esys_FlushContext(esys_ctx, primary_handle);
+        Esys_Finalize(&esys_ctx);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+        return -EIO;
+    }
+
+    uint8_t point[TPM2_ECC256_POINT_BYTES];
+    memcpy(point, out_child_public->publicArea.unique.ecc.x.buffer, 32);
+    memcpy(point + 32, out_child_public->publicArea.unique.ecc.y.buffer, 32);
+
+    // Step 4: Persist child key to requested NV handle
+    ESYS_TR persistent_handle = ESYS_TR_NONE;
+    rc = Esys_EvictControl(esys_ctx, ESYS_TR_RH_OWNER, child_handle,
+                           ESYS_TR_PASSWORD, ESYS_TR_NONE, ESYS_TR_NONE,
+                           handle, &persistent_handle);
+    if (rc != TSS2_RC_SUCCESS) {
+        syslog(LOG_ERR, "tpm_setup_key: Esys_EvictControl failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
+        fprintf(stderr, "Error: Failed to persist key at TPM handle 0x%08x: %s (0x%x)\n",
+                handle, Tss2_RC_Decode(rc), rc);
+        Esys_FlushContext(esys_ctx, child_handle);
+        Esys_FlushContext(esys_ctx, primary_handle);
+        Esys_Free(out_private);
+        Esys_Free(out_child_public);
+        Esys_Finalize(&esys_ctx);
+        Tss2_TctiLdr_Finalize(&tcti_ctx);
+        return -EIO;
+    }
+
+    // Cleanup handles
+    Esys_TR_Close(esys_ctx, &persistent_handle);
+    Esys_FlushContext(esys_ctx, child_handle);
+    Esys_FlushContext(esys_ctx, primary_handle);
+    Esys_Free(out_private);
+    Esys_Free(out_child_public);
+
+    Esys_Finalize(&esys_ctx);
+    Tss2_TctiLdr_Finalize(&tcti_ctx);
+
+    // Step 5: Export public key to out_pubkey_path
+    int exp_res = export_ecc_pubkey_pem(point, out_pubkey_path);
+    if (exp_res < 0) {
+        fprintf(stderr, "Error: Key was made persistent at TPM handle 0x%08x, but failed to write public key to '%s': %s\n",
+                handle, out_pubkey_path, strerror(-exp_res));
+        return exp_res;
+    }
+
+    printf("Successfully provisioned ECC NIST P-256 decryption key at TPM handle 0x%08x.\n", handle);
+    printf("Public key exported to %s.\n", out_pubkey_path);
+    return 0;
+}

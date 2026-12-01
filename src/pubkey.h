@@ -29,4 +29,13 @@ int get_ecc_pubkey_point(EVP_PKEY *pkey, uint8_t point_out[TPM2_ECC256_POINT_BYT
  */
 int get_ecc_pubkey_key_id(EVP_PKEY *pkey, uint8_t key_id_out[32]);
 
+/*
+ * Export a NIST P-256 ECC public key point to a PEM file.
+ * If out_path exists and matches the key, returns 1 without modifying the file.
+ * If out_path exists and differs, returns -EEXIST without modifying the file.
+ * If out_path does not exist, writes atomically with 0644 permissions and returns 0.
+ * Returns negative errno on failure.
+ */
+int export_ecc_pubkey_pem(const uint8_t point[TPM2_ECC256_POINT_BYTES], const char *out_path);
+
 #endif /* CRED_FUSE_PUBKEY_H */

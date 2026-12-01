@@ -15,7 +15,7 @@
 # Please submit bugfixes or comments via https://bugs.opensuse.org/
 #
 
-%define         git_ver %{nil}
+%{!?git_ver: %define git_ver %{nil}}
 Name:           cred-fuse
 Version:        3.0
 Release:        0
@@ -29,7 +29,7 @@ BuildRequires:  gcc
 BuildRequires:  pkgconfig
 BuildRequires:  systemd-rpm-macros
 BuildRequires:  pkgconfig(fuse3)
-BuildRequires:  pkgconfig(libcrypto)
+BuildRequires:  libopenssl-devel
 BuildRequires:  pkgconfig(tss2-esys)
 BuildRequires:  pkgconfig(tss2-mu)
 BuildRequires:  pkgconfig(tss2-rc)

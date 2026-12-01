@@ -30,9 +30,18 @@ static void print_usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s -c <tpm_handle> -p <rel_path> -m <octal_mode> -k <tpm_pubkey> [-T <tcti>] [-i <in_file>] [-o <out_file>]\n"
             "       %s -I [-i <in_file> | <in_file>] [-k <tpm_pubkey>]\n"
+            "       %s --setup -o <pubkey_out> [-c <tpm_handle>] [-T <tcti>] [--owner-auth <secret>]\n"
             "\n"
-            "Decrypts a CRED_ENV v3 hybrid envelope using a TPM 2.0 persistent ECC key,\n"
-            "or inspects envelope metadata and recipients without decrypting.\n"
+            "Modes:\n"
+            "  Decryption (default)    Decrypts a CRED_ENV v3 hybrid envelope using a persistent ECC key.\n"
+            "  -I, --inspect           Inspect envelope metadata and recipients without decrypting.\n"
+            "  --setup                 Provision persistent TPM key (or export public key if already provisioned).\n"
+            "\n"
+            "Setup mode arguments:\n"
+            "  -o, --output <path>     Path to output PEM public key file (required for --setup)\n"
+            "  -c, --handle <handle>   Persistent TPM 2.0 handle in hex (default: 0x81010002)\n"
+            "  -T, --tcti <tcti>       TCTI configuration string (default: device:/dev/tpmrm0)\n"
+            "      --owner-auth <pass> Owner hierarchy authorization (default: empty or $TPM2_OWNER_AUTH)\n"
             "\n"
             "Required arguments for decryption:\n"
             "  -c, --handle <handle>   Persistent TPM 2.0 handle in hex (0x81000000 - 0x81FFFFFF)\n"
@@ -41,12 +50,10 @@ static void print_usage(const char *prog) {
             "  -k, --pubkey <path>     Pinned TPM ECC public key file (PEM or TSS2 TPM2B_PUBLIC)\n"
             "\n"
             "Optional arguments:\n"
-            "  -I, --inspect           Inspect envelope header and recipient list without decrypting\n"
-            "  -T, --tcti <tcti>       TCTI configuration string (default: device:/dev/tpmrm0)\n"
             "  -i, --input <path>      Input encrypted file (default: stdin)\n"
             "  -o, --output <path>     Output plaintext file (default: stdout)\n"
             "  -h, --help              Show this help message\n",
-            prog, prog);
+            prog, prog, prog);
 }
 
 static int read_all_stream(int fd, uint8_t **buf_out, size_t *len_out, size_t max_bytes) {
@@ -106,6 +113,9 @@ int main(int argc, char *argv[]) {
     char *saved_tss2_log = orig_tss2_log ? strdup(orig_tss2_log) : NULL;
 #endif
 
+    const char *orig_owner_auth = getenv("TPM2_OWNER_AUTH");
+    char *saved_owner_auth = orig_owner_auth ? strdup(orig_owner_auth) : NULL;
+
     sanitize_process_env();
 
 #if defined(CRED_FUSE_INSECURE_TEST_BUILD)
@@ -131,17 +141,21 @@ int main(int argc, char *argv[]) {
     const char *in_path = NULL;
     const char *out_path = NULL;
     int do_inspect = 0;
+    int do_setup = 0;
+    const char *cli_owner_auth = NULL;
 
     static const struct option long_opts[] = {
-        {"handle",  required_argument, NULL, 'c'},
-        {"path",    required_argument, NULL, 'p'},
-        {"mode",    required_argument, NULL, 'm'},
-        {"pubkey",  required_argument, NULL, 'k'},
-        {"tcti",    required_argument, NULL, 'T'},
-        {"input",   required_argument, NULL, 'i'},
-        {"output",  required_argument, NULL, 'o'},
-        {"inspect", no_argument,       NULL, 'I'},
-        {"help",    no_argument,       NULL, 'h'},
+        {"handle",     required_argument, NULL, 'c'},
+        {"path",       required_argument, NULL, 'p'},
+        {"mode",       required_argument, NULL, 'm'},
+        {"pubkey",     required_argument, NULL, 'k'},
+        {"tcti",       required_argument, NULL, 'T'},
+        {"input",      required_argument, NULL, 'i'},
+        {"output",     required_argument, NULL, 'o'},
+        {"inspect",    no_argument,       NULL, 'I'},
+        {"setup",      no_argument,       NULL, 1000},
+        {"owner-auth", required_argument, NULL, 1001},
+        {"help",       no_argument,       NULL, 'h'},
         {NULL, 0, NULL, 0}
     };
 
@@ -156,13 +170,84 @@ int main(int argc, char *argv[]) {
             case 'i': in_path = optarg; break;
             case 'o': out_path = optarg; break;
             case 'I': do_inspect = 1; break;
+            case 1000: do_setup = 1; break;
+            case 1001: cli_owner_auth = optarg; break;
             case 'h':
                 print_usage(argv[0]);
+                if (saved_owner_auth) {
+                    OPENSSL_cleanse(saved_owner_auth, strlen(saved_owner_auth));
+                    free(saved_owner_auth);
+                }
                 return 0;
             default:
                 print_usage(argv[0]);
+                if (saved_owner_auth) {
+                    OPENSSL_cleanse(saved_owner_auth, strlen(saved_owner_auth));
+                    free(saved_owner_auth);
+                }
                 return 1;
         }
+    }
+
+    if (do_setup) {
+        if (do_inspect) {
+            fprintf(stderr, "Error: --setup and --inspect (-I) cannot be used together.\n");
+            print_usage(argv[0]);
+            if (saved_owner_auth) {
+                OPENSSL_cleanse(saved_owner_auth, strlen(saved_owner_auth));
+                free(saved_owner_auth);
+            }
+            return 1;
+        }
+        if (rel_path || mode_str || pubkey_path || in_path || optind < argc) {
+            fprintf(stderr, "Error: --setup cannot be combined with decryption options (-p, -m, -k, -i).\n");
+            print_usage(argv[0]);
+            if (saved_owner_auth) {
+                OPENSSL_cleanse(saved_owner_auth, strlen(saved_owner_auth));
+                free(saved_owner_auth);
+            }
+            return 1;
+        }
+        if (!out_path) {
+            fprintf(stderr, "Error: --output (-o) is required for --setup mode.\n");
+            print_usage(argv[0]);
+            if (saved_owner_auth) {
+                OPENSSL_cleanse(saved_owner_auth, strlen(saved_owner_auth));
+                free(saved_owner_auth);
+            }
+            return 1;
+        }
+
+        uint32_t handle_val = 0x81010002;
+        if (handle_str) {
+            char *endptr = NULL;
+            errno = 0;
+            unsigned long v = strtoul(handle_str, &endptr, 16);
+            if (errno != 0 || endptr == handle_str || *endptr != '\0' ||
+                v < 0x81000000UL || v > 0x81FFFFFFUL) {
+                fprintf(stderr, "Error: Invalid TPM handle '%s' (must be persistent handle in range 0x81000000 - 0x81FFFFFF).\n", handle_str);
+                if (saved_owner_auth) {
+                    OPENSSL_cleanse(saved_owner_auth, strlen(saved_owner_auth));
+                    free(saved_owner_auth);
+                }
+                return 1;
+            }
+            handle_val = (uint32_t)v;
+        }
+
+        const char *effective_auth = cli_owner_auth ? cli_owner_auth : (saved_owner_auth ? saved_owner_auth : "");
+        int setup_rc = tpm_setup_key(tcti_str, handle_val, effective_auth, out_path);
+        if (saved_owner_auth) {
+            OPENSSL_cleanse(saved_owner_auth, strlen(saved_owner_auth));
+            free(saved_owner_auth);
+        }
+        return (setup_rc == 0) ? 0 : 1;
+    }
+
+    if (saved_owner_auth) {
+        OPENSSL_cleanse(saved_owner_auth, strlen(saved_owner_auth));
+        free(saved_owner_auth);
+        saved_owner_auth = NULL;
     }
 
     if (do_inspect) {

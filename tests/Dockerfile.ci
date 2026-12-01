@@ -1,0 +1,15 @@
+FROM registry.opensuse.org/opensuse/tumbleweed:latest
+
+# 1. Install base packaging and system tooling first (provides rpmspec)
+RUN zypper --non-interactive in -y --no-recommends \
+      rpm-build rpmlint git-core util-linux tar shadow systemd && \
+    zypper clean -a
+
+# 2. Copy spec file to parse build dependencies dynamically
+COPY cred-fuse.spec /tmp/cred-fuse.spec
+
+# 3. Install project-specific BuildRequires
+RUN zypper --non-interactive in -y --no-recommends \
+      $(rpmspec -q --buildrequires /tmp/cred-fuse.spec) && \
+    zypper clean -a && \
+    rm -f /tmp/cred-fuse.spec
