@@ -101,7 +101,23 @@ int main(int argc, char *argv[]) {
     struct rlimit core_limit = {0, 0};
     setrlimit(RLIMIT_CORE, &core_limit);
 
+#if defined(CRED_FUSE_INSECURE_TEST_BUILD)
+    const char *orig_tss2_log = getenv("TSS2_LOG");
+    char *saved_tss2_log = orig_tss2_log ? strdup(orig_tss2_log) : NULL;
+#endif
+
     sanitize_process_env();
+
+#if defined(CRED_FUSE_INSECURE_TEST_BUILD)
+    if (saved_tss2_log) {
+        setenv("TSS2_LOG", saved_tss2_log, 1);
+        free(saved_tss2_log);
+    } else {
+        setenv("TSS2_LOG", "all+none", 1);
+    }
+#else
+    setenv("TSS2_LOG", "all+none", 1);
+#endif
 
     if (mlockall(MCL_CURRENT | MCL_FUTURE) == 0) {
         mlockall_active = 1;
