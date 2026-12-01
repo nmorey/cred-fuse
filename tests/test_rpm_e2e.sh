@@ -138,9 +138,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+chmod 0755 "$TEST_DIR"
 mkdir -p "$SOURCE_DIR" "$MOUNT_DIR"
-chown root:root "$SOURCE_DIR" "$MOUNT_DIR"
-chmod 0755 "$SOURCE_DIR" "$MOUNT_DIR"
+chown root:root "$TEST_DIR" "$SOURCE_DIR" "$MOUNT_DIR"
+chmod 0755 "$TEST_DIR" "$SOURCE_DIR" "$MOUNT_DIR"
 
 # Provision TPM ECC primary key at handle 0x81010002
 echo "Provisioning TPM primary key..."
@@ -166,7 +167,7 @@ chmod 0644 "${SOURCE_DIR}/mycred.txt"
 # 12. Mount via installed production mount.cred-fuse
 echo "Mounting cred-fuse..."
 mount.cred-fuse "$SOURCE_DIR" "$MOUNT_DIR" \
-    -o "ro,default_permissions,tpm_handle=0x81010002,tpm_pubkey=${PUBKEY_FILE},tcti=device:${TPM_DEV}"
+    -o "ro,default_permissions,allow_other,tpm_handle=0x81010002,tpm_pubkey=${PUBKEY_FILE},tcti=device:${TPM_DEV}"
 
 sleep 1
 
