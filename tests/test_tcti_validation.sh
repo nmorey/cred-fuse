@@ -19,6 +19,8 @@ bad_tctis=(
     "device:/dev/tpm0;evil-command"
     "swtpm:path=relative/path.sock"
     "swtpm:path=/dev/stdout;evil"
+    "tabrmd"
+    "tabrmd:bus_type=system"
     "tabrmd:bus_name=val;evil"
     "invalid_scheme"
     "device"

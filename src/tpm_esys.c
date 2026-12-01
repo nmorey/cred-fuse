@@ -54,7 +54,6 @@ int validate_tcti(const char *tcti) {
 #ifdef CRED_FUSE_ENABLE_SWTPM
         "swtpm",
 #endif
-        "tabrmd"
     };
     size_t allowed_count = sizeof(allowed_schemes) / sizeof(allowed_schemes[0]);
 
@@ -72,10 +71,10 @@ int validate_tcti(const char *tcti) {
         }
     }
     if (!scheme_found) {
-        return 0; // Unknown or forbidden scheme (e.g., mssim, none)
+        return 0; // Unknown or forbidden scheme (e.g., tabrmd, mssim, none)
     }
 
-    // Bare scheme without ':options' (e.g., "tabrmd", "device", "swtpm")
+    // Bare scheme without ':options' (e.g., "device", "swtpm")
     if (!colon) {
 #ifdef CRED_FUSE_ENABLE_SWTPM
         if (strcmp(scheme, "swtpm") == 0) {
@@ -85,7 +84,7 @@ int validate_tcti(const char *tcti) {
         if (strcmp(scheme, "device") == 0) {
             return 0; // Bare "device" can fall back to /dev/tpm0; require "device:/dev/tpmrm..."
         }
-        return 1; // Bare "tabrmd" is valid
+        return 0;
     }
 
     const char *options = colon + 1;
@@ -120,58 +119,8 @@ int validate_tcti(const char *tcti) {
         }
     }
 #endif
-    else if (strcmp(scheme, "tabrmd") == 0) {
-        const char *p = options;
-        while (*p) {
-            const char *end = strchr(p, ',');
-            size_t pair_len = end ? (size_t)(end - p) : strlen(p);
-            if (pair_len == 0) {
-                return 0;
-            }
-
-            char key[32] = {0};
-            char val[64] = {0};
-            const char *eq = memchr(p, '=', pair_len);
-            if (!eq) {
-                return 0;
-            }
-
-            size_t key_len = (size_t)(eq - p);
-            size_t val_len = pair_len - key_len - 1;
-            if (key_len == 0 || key_len >= sizeof(key) || val_len == 0 || val_len >= sizeof(val)) {
-                return 0;
-            }
-
-            memcpy(key, p, key_len);
-            memcpy(val, eq + 1, val_len);
-
-            if (strcmp(key, "bus_type") == 0) {
-                if (strcmp(val, "system") != 0) {
-                    return 0;
-                }
-            } else if (strcmp(key, "bus_name") == 0) {
-                if (strncmp(val, "com.intel.tss2.Tabrmd", 21) != 0) {
-                    return 0;
-                }
-                for (size_t j = 0; j < val_len; j++) {
-                    char c = val[j];
-                    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                          (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-')) {
-                        return 0;
-                    }
-                }
-            } else {
-                return 0; // Unknown tabrmd option
-            }
-
-            p += pair_len;
-            if (*p == ',') {
-                p++;
-                if (*p == '\0') {
-                    return 0; // Trailing comma
-                }
-            }
-        }
+    else {
+        return 0;
     }
 
     return 1;

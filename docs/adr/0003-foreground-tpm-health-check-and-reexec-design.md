@@ -1,8 +1,17 @@
 # 3. Foreground TPM Health Check and Re-Exec Design
 
-Date: 2026-11-24
+Date: 2026-11-24  
+Status: Superseded (2026-12-01)
 
-## Context
+## Status Note (2026-12-01)
+
+Support for the `tabrmd` TCTI backend has been completely removed in favor of the in-kernel TPM resource manager (`/dev/tpmrm0`, and `swtpm` for testing). Because `/dev/tpmrm0` and `swtpm` use direct file descriptors without GLib or D-Bus background threads, `tpm_check_health()` runs synchronously in the foreground and closes its context cleanly without leaving state across `fork()`. Consequently, `_CREDFUSE_LOCKOUT_CHECKED` and the `execv("/proc/self/exe", argv)` re-exec mechanism have been deleted.
+
+The administrative fail-fast policy refusing to mount on global DA lockout remains active and is enforced directly by `tpm_check_health()`.
+
+---
+
+## Historical Context (Superceded)
 
 `mount.cred-fuse` performs an early TPM health and lockout check (`tpm_check_health()`) in the foreground before mounting so that errors (such as dictionary-attack lockout or invalid persistent handles) fail fast with an informative error message on standard error, rather than failing silently after daemonizing.
 

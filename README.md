@@ -167,7 +167,7 @@ Options:
 - `ro,default_permissions`: Mandatory FUSE options enforcing read-only access and kernel VFS DAC checks.
 - `tpm_handle=<hex>`: Persistent TPM 2.0 handle holding the ECC P-256 decryption key (e.g. `0x81010002`).
 - `tpm_pubkey=<path>`: Pinned public key used to verify the TPM key identity on startup.
-- `tcti=<spec>`: (Optional) TCTI backend string, e.g. `device:/dev/tpmrm0` or `tabrmd:bus_type=system` (default: `device:/dev/tpmrm0`).
+- `tcti=<spec>`: (Optional) TCTI backend string, e.g. `device:/dev/tpmrm0` (default: `device:/dev/tpmrm0`).
 - `max_open_files=<N>`: (Optional) Max concurrent open files per UID (default: `1024`, ceiling: `65536`).
 - `max_file_size=<bytes>`: (Optional) Max plaintext credential size (default: `65536` bytes).
 
@@ -232,7 +232,7 @@ An example hardened systemd mount unit is available in [`examples/credentials.mo
 - Linux kernel >= 5.15
 - FUSE 3 (`fuse3`, `libfuse3`)
 - OpenSSL >= 3.0 (`libcrypto`)
-- TPM2 TSS software stack (`libtss2-esys`, `libtss2-mu`, `libtss2-rc`, `libtss2-tctildr`)
+- TPM2 TSS software stack (`libtss2-esys`, `libtss2-mu`, `libtss2-rc`, `libtss2-tctildr`, `libtss2-tcti-device`)
 - Linux Audit (`audit-devel` / `libaudit`)
 
 ### Build Release

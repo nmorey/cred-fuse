@@ -36,7 +36,7 @@ BuildRequires:  pkgconfig(tss2-rc)
 BuildRequires:  pkgconfig(tss2-tctildr)
 BuildRequires:  audit-devel
 Requires:       fuse3
-Requires:       tpm2.0-abrmd
+Requires:       libtss2-tcti-device0
 # Selftests requirements
 BuildRequires:  tpm2.0-tools
 BuildRequires:  libtss2-tcti-swtpm0
