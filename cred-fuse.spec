@@ -37,6 +37,10 @@ BuildRequires:  pkgconfig(tss2-tctildr)
 BuildRequires:  audit-devel
 Requires:       fuse3
 Requires:       tpm2.0-abrmd
+# Selftests requirements
+BuildRequires:  tpm2.0-tools
+BuildRequires:  libtss2-tcti-swtpm0
+BuildRequires:  swtpm
 
 %description
 cred-fuse is a read-only FUSE filesystem and accompanying CLI toolset
@@ -58,6 +62,13 @@ install -D -m 0644 cred-fuse-sysusers.conf %{buildroot}%{_sysusersdir}/cred-fuse
 
 %post
 %sysusers_create %{_sysusersdir}/cred-fuse.conf
+
+%check
+mkdir build-test
+cd build-test
+cmake  -DCRED_FUSE_INSECURE_TEST_BUILD=1 -DBUILD_TESTING=1 ..
+%make_build
+ctest --output-on-failure .
 
 %files
 %license LICENSE
