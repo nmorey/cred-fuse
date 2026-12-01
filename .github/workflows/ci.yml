@@ -16,7 +16,7 @@ jobs:
     - name: Install dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y cmake build-essential pkg-config libfuse3-dev libssl-dev libtss2-dev libaudit-dev tpm2-tools swtpm valgrind attr
+        sudo apt-get install --no-install-recommends -y cmake build-essential pkg-config libfuse3-dev libssl-dev libtss2-dev libaudit-dev tpm2-tools swtpm valgrind attr
 
     - name: Configure CMake
       run: cmake -B build -S . -DCRED_FUSE_INSECURE_TEST_BUILD=ON
