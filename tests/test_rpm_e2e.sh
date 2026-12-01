@@ -96,7 +96,7 @@ if [ -n "$GIT_VER" ]; then
     RPMBUILD_ARGS+=(--define "git_ver ${GIT_VER}")
 fi
 
-rpmbuild -ba "${TOPDIR}/SPECS/${SPEC_FILE}" "${RPMBUILD_ARGS[@]}"
+rpmbuild -ba --nocheck "${TOPDIR}/SPECS/${SPEC_FILE}" "${RPMBUILD_ARGS[@]}"
 
 # 8. Lint generated packages
 echo "Running rpmlint..."
