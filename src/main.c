@@ -87,7 +87,7 @@ static const struct fuse_opt cred_opts[] = {
     FUSE_OPT_KEY("suid", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("dev", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("exec", KEY_FORBIDDEN_MOUNT_OPT),
-#ifndef CRED_FUSE_TESTING
+#ifndef CRED_FUSE_INSECURE_TEST_BUILD
     FUSE_OPT_KEY("-d", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("debug", KEY_FORBIDDEN_MOUNT_OPT),
 #endif
@@ -137,7 +137,7 @@ static inline uint16_t uid_to_slot(uid_t uid) {
 }
 
 static inline int is_allowed_caller(fuse_req_t req) {
-#ifndef CRED_FUSE_TESTING
+#ifndef CRED_FUSE_INSECURE_TEST_BUILD
     if (fuse_req_ctx(req)->uid >= MAX_SYSTEM_UID) {
         return 0;
     }
@@ -823,14 +823,14 @@ static void setup_supervisor_signals(pid_t worker_pid) {
     sigaction(SIGHUP, &sa, NULL);
 }
 
-#if defined(CRED_FUSE_TESTING) || defined(CRED_FUSE_ENABLE_SWTPM)
+#if defined(CRED_FUSE_INSECURE_TEST_BUILD)
 #warning "Compiling INSECURE test build with privilege and TPM checks bypassed"
 #endif
 
 int main(int argc, char *argv[]) {
-#if defined(CRED_FUSE_TESTING) || defined(CRED_FUSE_ENABLE_SWTPM)
-    syslog(LOG_CRIT, "SECURITY WARNING: Running INSECURE test build (CRED_FUSE_TESTING/SWTPM) - NOT FOR PRODUCTION!");
-    fprintf(stderr, "SECURITY WARNING: Running INSECURE test build (CRED_FUSE_TESTING/SWTPM) - NOT FOR PRODUCTION!\n");
+#if defined(CRED_FUSE_INSECURE_TEST_BUILD)
+    syslog(LOG_CRIT, "SECURITY WARNING: Running INSECURE test build (CRED_FUSE_INSECURE_TEST_BUILD) - NOT FOR PRODUCTION!");
+    fprintf(stderr, "SECURITY WARNING: Running INSECURE test build (CRED_FUSE_INSECURE_TEST_BUILD) - NOT FOR PRODUCTION!\n");
 #endif
     struct fuse_args args = FUSE_ARGS_INIT(argc, argv);
     struct fuse_session *se = NULL;
@@ -1194,7 +1194,7 @@ int main(int argc, char *argv[]) {
         mlockall_active = 1;
     } else {
         mlockall_active = 0;
-#ifdef CRED_FUSE_TESTING
+#ifdef CRED_FUSE_INSECURE_TEST_BUILD
         syslog(LOG_WARNING, "Warning: Failed to lock memory in daemon (mlockall: %s). Falling back to individual mlock calls.",
                strerror(errno));
 #else

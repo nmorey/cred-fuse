@@ -1,6 +1,10 @@
 #ifndef CRED_FUSE_OPTS_H
 #define CRED_FUSE_OPTS_H
 
+#if defined(CRED_FUSE_ENABLE_SWTPM) && !defined(CRED_FUSE_INSECURE_TEST_BUILD)
+#error "CRED_FUSE_ENABLE_SWTPM can only be enabled if CRED_FUSE_INSECURE_TEST_BUILD is set"
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>

@@ -98,7 +98,7 @@ static int write_all_fd(int fd, const void *buf, size_t len) {
     return 0;
 }
 
-#if defined(CRED_FUSE_TESTING) || defined(CRED_FUSE_ENABLE_SWTPM)
+#if defined(CRED_FUSE_INSECURE_TEST_BUILD)
 #warning "Compiling INSECURE test build with privilege and TPM checks bypassed"
 #endif
 

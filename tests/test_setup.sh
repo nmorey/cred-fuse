@@ -27,6 +27,11 @@ export DBUS_SESSION_BUS_ADDRESS=/dev/null
 export TSS2_LOG=all+none
 TCTI_ARG="swtpm:path=${WORKDIR}/swtpm.sock"
 
+if ! command -v swtpm >/dev/null 2>&1; then
+    echo "Error: swtpm is required to run tests safely. Aborting to protect real TPM." >&2
+    exit 1
+fi
+
 # 1. Setup swtpm (UNIX domain socket)
 mkdir -p "${WORKDIR}/tpmstate"
 swtpm socket --tpmstate dir="${WORKDIR}/tpmstate" --tpm2 \
@@ -36,6 +41,11 @@ swtpm socket --tpmstate dir="${WORKDIR}/tpmstate" --tpm2 \
 SWTPM_PID=$!
 echo "$SWTPM_PID" > "${BINARY_DIR}/swtpm.pid"
 sleep 1
+
+if [[ "$TCTI_ARG" != swtpm:path=* ]] || [ ! -S "${WORKDIR}/swtpm.sock" ]; then
+    echo "Error: swtpm socket was not created at ${WORKDIR}/swtpm.sock. Aborting to protect real TPM." >&2
+    exit 1
+fi
 
 # 2. Key Generation
 tpm2_startup -c -T "$TCTI_ARG"

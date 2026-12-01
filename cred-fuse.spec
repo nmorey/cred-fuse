@@ -66,7 +66,7 @@ install -D -m 0644 cred-fuse-sysusers.conf %{buildroot}%{_sysusersdir}/cred-fuse
 %check
 mkdir build-test
 cd build-test
-cmake  -DCRED_FUSE_INSECURE_TEST_BUILD=1 -DBUILD_TESTING=1 ..
+cmake  -DCRED_FUSE_INSECURE_TEST_BUILD=1 ..
 %make_build
 ctest --output-on-failure .
 

@@ -8,6 +8,11 @@ source "${SCRIPT_DIR}/common.sh"
 
 load_context "${BINARY_DIR}"
 
+if [[ "$TCTI_ARG" != swtpm:path=* ]] || [ ! -S "${WORKDIR}/swtpm.sock" ]; then
+    echo "Error: Refusing to run dictionary lockout test against non-swtpm TCTI ($TCTI_ARG)!" >&2
+    exit 1
+fi
+
 NV_INDEX="0x1500020"
 
 # Cleanup trap to ensure NV index is removed and lockout cleared

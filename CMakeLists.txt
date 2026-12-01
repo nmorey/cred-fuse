@@ -82,57 +82,51 @@ target_link_libraries(cred-decrypt PRIVATE
 )
 
 option(CRED_FUSE_INSECURE_TEST_BUILD "Enable swtpm and insecure test bypasses (DO NOT USE IN PRODUCTION)" OFF)
-option(BUILD_TESTING "Build test targets" OFF)
 
 if(CRED_FUSE_INSECURE_TEST_BUILD)
     message(WARNING "CRED_FUSE_INSECURE_TEST_BUILD is enabled: Building with privilege drops and TPM checks bypassed. Installation rules are disabled.")
-    set(BUILD_TESTING ON CACHE BOOL "Build test targets" FORCE)
-    target_compile_definitions(mount.cred-fuse PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_TESTING=1)
-    target_compile_definitions(cred-encrypt PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_TESTING=1)
-    target_compile_definitions(cred-decrypt PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_TESTING=1)
-else()
-    install(TARGETS mount.cred-fuse DESTINATION sbin)
-    install(TARGETS cred-encrypt cred-decrypt DESTINATION bin)
-endif()
+    target_compile_definitions(mount.cred-fuse PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
+    target_compile_definitions(cred-encrypt PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
+    target_compile_definitions(cred-decrypt PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
 
-if(BUILD_TESTING)
     enable_testing()
     add_executable(test_envelope_inspect tests/test_envelope_inspect.c src/secure_mem.c src/pubkey.c ${ENVELOPE_SOURCES})
     target_include_directories(test_envelope_inspect PRIVATE src ${OPENSSL_INCLUDE_DIR} ${TSS2_MU_INCLUDE_DIRS})
     target_link_libraries(test_envelope_inspect PRIVATE OpenSSL::Crypto ${TSS2_MU_LIBRARIES})
     add_test(NAME test_envelope_inspect COMMAND test_envelope_inspect)
 
-    if(CRED_FUSE_INSECURE_TEST_BUILD)
-        add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
-        set_tests_properties(test_setup PROPERTIES FIXTURES_SETUP tpm_fuse_fixture)
+    add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(test_setup PROPERTIES FIXTURES_SETUP tpm_fuse_fixture)
 
-        add_test(NAME test_cleanup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cleanup.sh ${CMAKE_CURRENT_BINARY_DIR})
-        set_tests_properties(test_cleanup PROPERTIES FIXTURES_CLEANUP tpm_fuse_fixture)
+    add_test(NAME test_cleanup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cleanup.sh ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(test_cleanup PROPERTIES FIXTURES_CLEANUP tpm_fuse_fixture)
 
-        set(subtests
-            test_ro_option
-            test_valid
-            test_aes_gcm
-            test_permissions
-            test_missing_size
-            test_size_boundaries
-            test_readdir_many
-            test_dynamic_file
-            test_max_file_size
-            test_max_open_files
-            test_inode_eviction
-            test_tcti_validation
-            test_lockout
-            test_multi_recipient
+    set(subtests
+        test_ro_option
+        test_valid
+        test_aes_gcm
+        test_permissions
+        test_missing_size
+        test_size_boundaries
+        test_readdir_many
+        test_dynamic_file
+        test_max_file_size
+        test_max_open_files
+        test_inode_eviction
+        test_tcti_validation
+        test_lockout
+        test_multi_recipient
+    )
+
+    foreach(subtest ${subtests})
+        add_test(NAME ${subtest} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/${subtest}.sh $<TARGET_FILE:mount.cred-fuse> ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(${subtest} PROPERTIES
+            FIXTURES_REQUIRED tpm_fuse_fixture
+            RUN_SERIAL TRUE
         )
-
-        foreach(subtest ${subtests})
-            add_test(NAME ${subtest} COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/${subtest}.sh $<TARGET_FILE:mount.cred-fuse> ${CMAKE_CURRENT_BINARY_DIR})
-            set_tests_properties(${subtest} PROPERTIES
-                FIXTURES_REQUIRED tpm_fuse_fixture
-                RUN_SERIAL TRUE
-            )
-        endforeach()
-    endif()
+    endforeach()
+else()
+    install(TARGETS mount.cred-fuse DESTINATION sbin)
+    install(TARGETS cred-encrypt cred-decrypt DESTINATION bin)
 endif()
 

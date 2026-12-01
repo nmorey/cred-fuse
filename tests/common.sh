@@ -20,6 +20,10 @@ load_context() {
     fi
     export WORKDIR
     export TCTI_ARG="swtpm:path=${WORKDIR}/swtpm.sock"
+    if [[ "$TCTI_ARG" != swtpm:path=* ]] || [ ! -S "${WORKDIR}/swtpm.sock" ]; then
+        echo "Error: TCTI_ARG must strictly target a valid swtpm socket (${WORKDIR}/swtpm.sock). Aborting to protect real TPM." >&2
+        exit 1
+    fi
 }
 
 rsa_encrypt_cred() {
