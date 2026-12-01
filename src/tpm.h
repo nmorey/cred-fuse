@@ -45,6 +45,22 @@ int tpm_get_key_id(uint8_t key_id_out[32]);
 int validate_tcti(const char *tcti);
 
 /*
+ * Setup or verify persistent TPM ECC decryption key at `handle`.
+ * If handle is already provisioned with a valid ECC key:
+ *   - Exports public key to out_pubkey_path (or verifies match if file exists).
+ *   - Returns 0 on success (or negative errno on failure).
+ * If handle is occupied by an invalid/incompatible object:
+ *   - Never evicts; prints error with manual tpm2_evictcontrol instruction.
+ *   - Returns -EEXIST or negative errno.
+ * If handle is empty:
+ *   - Refuses if out_pubkey_path already exists.
+ *   - Creates primary SRK, creates child ECC key, loads and persists to `handle`.
+ *   - Exports public key to out_pubkey_path atomically.
+ *   - Returns 0 on success (or negative errno on failure).
+ */
+int tpm_setup_key(const char *tcti, uint32_t handle, const char *owner_auth, const char *out_pubkey_path);
+
+/*
  * Cleanup any cached TPM state, locks, or sessions.
  */
 void tpm_cleanup(void);

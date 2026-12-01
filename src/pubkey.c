@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <limits.h>
 #include <sys/stat.h>
 #include <syslog.h>
 
@@ -194,4 +195,133 @@ EVP_PKEY *load_ecc_pubkey_evp(const char *path, int require_secure_perms,
     syslog(LOG_ERR, "load_ecc_pubkey_evp: %s is neither a valid ECC NIST P-256 PEM nor TPM2B_PUBLIC file", path);
     fprintf(stderr, "Error: Public key %s is neither a valid ECC NIST P-256 PEM nor TPM2B_PUBLIC file.\n", path);
     return NULL;
+}
+
+int export_ecc_pubkey_pem(const uint8_t point[TPM2_ECC256_POINT_BYTES], const char *out_path) {
+    if (!point || !out_path) {
+        return -EINVAL;
+    }
+
+    uint8_t pub_point[65];
+    pub_point[0] = 0x04;
+    memcpy(pub_point + 1, point, TPM2_ECC256_POINT_BYTES);
+
+    EVP_PKEY_CTX *pctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL);
+    if (!pctx) {
+        return -ENOMEM;
+    }
+    if (EVP_PKEY_fromdata_init(pctx) != 1) {
+        EVP_PKEY_CTX_free(pctx);
+        return -EINVAL;
+    }
+
+    OSSL_PARAM params[3];
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, "P-256", 0);
+    params[1] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, pub_point, sizeof(pub_point));
+    params[2] = OSSL_PARAM_construct_end();
+
+    EVP_PKEY *pkey = NULL;
+    if (EVP_PKEY_fromdata(pctx, &pkey, EVP_PKEY_PUBLIC_KEY, params) != 1 || !pkey) {
+        EVP_PKEY_CTX_free(pctx);
+        return -EINVAL;
+    }
+    EVP_PKEY_CTX_free(pctx);
+
+    BIO *bio = BIO_new(BIO_s_mem());
+    if (!bio) {
+        EVP_PKEY_free(pkey);
+        return -ENOMEM;
+    }
+    if (PEM_write_bio_PUBKEY(bio, pkey) != 1) {
+        BIO_free(bio);
+        EVP_PKEY_free(pkey);
+        return -EIO;
+    }
+    EVP_PKEY_free(pkey);
+
+    BUF_MEM *bptr = NULL;
+    BIO_get_mem_ptr(bio, &bptr);
+    if (!bptr || !bptr->data || bptr->length == 0) {
+        BIO_free(bio);
+        return -EIO;
+    }
+
+    // Check if destination file exists
+    int existing_fd = open(out_path, O_RDONLY | O_CLOEXEC);
+    if (existing_fd >= 0) {
+        struct stat st;
+        if (fstat(existing_fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            if ((size_t)st.st_size == bptr->length) {
+                char *file_buf = malloc(bptr->length);
+                if (file_buf) {
+                    ssize_t rd = read(existing_fd, file_buf, bptr->length);
+                    close(existing_fd);
+                    if (rd == (ssize_t)bptr->length && memcmp(file_buf, bptr->data, bptr->length) == 0) {
+                        free(file_buf);
+                        BIO_free(bio);
+                        return 1; // Existing file matches exactly!
+                    }
+                    free(file_buf);
+                } else {
+                    close(existing_fd);
+                }
+            } else {
+                close(existing_fd);
+            }
+        } else {
+            close(existing_fd);
+        }
+        BIO_free(bio);
+        return -EEXIST; // Destination exists and differs!
+    }
+
+    // File does not exist, write atomically to temp file then rename
+    char tmp_path[PATH_MAX];
+    int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.XXXXXX", out_path);
+    if (n < 0 || (size_t)n >= sizeof(tmp_path)) {
+        BIO_free(bio);
+        return -ENAMETOOLONG;
+    }
+
+    int tmp_fd = mkstemp(tmp_path);
+    if (tmp_fd < 0) {
+        int err = -errno;
+        BIO_free(bio);
+        return err;
+    }
+
+    fchmod(tmp_fd, 0644);
+
+    size_t written = 0;
+    while (written < bptr->length) {
+        ssize_t w = write(tmp_fd, bptr->data + written, bptr->length - written);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            int err = -errno;
+            close(tmp_fd);
+            unlink(tmp_path);
+            BIO_free(bio);
+            return err;
+        }
+        written += (size_t)w;
+    }
+
+    if (fsync(tmp_fd) < 0) {
+        int err = -errno;
+        close(tmp_fd);
+        unlink(tmp_path);
+        BIO_free(bio);
+        return err;
+    }
+
+    close(tmp_fd);
+    BIO_free(bio);
+
+    if (rename(tmp_path, out_path) < 0) {
+        int err = -errno;
+        unlink(tmp_path);
+        return err;
+    }
+
+    return 0; // Successfully written
 }

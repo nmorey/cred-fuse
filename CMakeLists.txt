@@ -116,6 +116,7 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
         test_tcti_validation
         test_lockout
         test_multi_recipient
+        test_cli_setup
     )
 
     foreach(subtest ${subtests})

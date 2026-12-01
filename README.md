@@ -95,7 +95,28 @@ Modern systemd versions provide `systemd-creds` for TPM-based credentials. While
 
 ## TPM 2.0 Key Provisioning
 
-Before mounting or decrypting, provision an ECC NIST P-256 persistent decryption key in the host's TPM 2.0 using `tpm2-tools`:
+Before mounting or decrypting, provision an ECC NIST P-256 persistent decryption key in the host's TPM 2.0.
+
+### Recommended: Automated Provisioning (`cred-decrypt --setup`)
+
+`cred-decrypt --setup` automatically generates a Primary Storage Root Key, creates an unrestricted ECC NIST P-256 decryption key inside the TPM hardware, persists it to handle `0x81010002`, and exports the PEM public key atomically. Sensitive key material never leaves the TPM or enters the filesystem.
+
+```bash
+# Provision the TPM key and export the public key (default handle: 0x81010002)
+sudo cred-decrypt --setup -o /etc/cred-fuse/tpm_pubkey.pem
+
+# If already provisioned, it safely re-exports the public key if needed:
+sudo cred-decrypt --setup -o /tmp/recovered_pubkey.pem
+```
+
+Safety rules enforced by `--setup`:
+- **Never evicts existing keys**: If the handle is occupied by an incompatible object (e.g. legacy RSA or restricted key), `cred-decrypt` refuses to alter the TPM and prints the manual `tpm2_evictcontrol` command for an administrator to run.
+- **Overwrite protection**: If the target output file exists and differs from the key in the TPM, `cred-decrypt` refuses to overwrite it.
+- **Idempotent**: Re-running `--setup` with matching files succeeds with exit code 0.
+
+### Alternative: Manual Provisioning using `tpm2-tools`
+
+If provisioning manually or managing custom hierarchy authorizations:
 
 ```bash
 # 1. Create a primary context under the owner hierarchy
@@ -139,9 +160,12 @@ cat secret.txt | cred-encrypt -k pubkey.pem -p "api.key" -m 0400 > /store/api.ke
 ```
 
 ### 2. `cred-decrypt`
-Decrypts an envelope directly using the local host's hardware TPM key, or inspects envelope metadata offline.
+Decrypts an envelope directly using the local host's hardware TPM key, inspects envelope metadata offline, or provisions/exports TPM keys.
 
 ```bash
+# Provision persistent TPM key (or re-export public key if already set up)
+sudo cred-decrypt --setup -o /etc/cred-fuse/tpm_pubkey.pem
+
 # Inspect envelope header and recipient key IDs (offline, no TPM required)
 cred-decrypt --inspect -i /store/services/db.cred
 
