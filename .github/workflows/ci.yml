@@ -40,10 +40,8 @@ jobs:
 
     - name: Setup Kernel Virtual TPM on Host
       run: |
-        sudo apt-get update \
-          -o Dir::Etc::sourcelist="sources.list" \
-          -o Dir::Etc::sourceparts="/dev/null"
-        sudo apt-get install --no-install-recommends -y swtpm swtpm-tools
+        sudo apt-get update
+        sudo apt-get install --no-install-recommends -y swtpm
 
         sudo modprobe fuse
         sudo modprobe tpm_vtpm_proxy || {
