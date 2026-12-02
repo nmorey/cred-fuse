@@ -11,10 +11,20 @@ distro_detect() {
     return 1
 }
 
-distro_pkg_install() {
+distro_setup() {
     local src_dir="$1"
-    echo "=== [Distro: RPM] Building and Installing Package ==="
+    echo "=== [Distro: RPM] Setup (Packaging, Users, TPM Key) ==="
 
+    TPM_HANDLE="${TPM_HANDLE:-0x81010002}"
+
+    # 1. NVRAM safety guard: abort immediately if handle is already occupied!
+    if tpm2_getcap handles-persistent -T "device:${TPM_DEV}" 2>/dev/null | grep -qi "$TPM_HANDLE"; then
+        echo "Error: [Distro: RPM] Persistent handle $TPM_HANDLE already exists on TPM ($TPM_DEV)!" >&2
+        echo "Aborting immediately to prevent destroying existing keys." >&2
+        return 1
+    fi
+
+    # 2. Package build & install
     local spec_file="${src_dir}/cred-fuse.spec"
     if [ ! -f "$spec_file" ]; then
         echo "Error: $spec_file not found." >&2
@@ -56,7 +66,7 @@ distro_pkg_install() {
     # Check and install build requirements
     if command -v zypper >/dev/null 2>&1; then
         local missing_pkgs=()
-        for pkg in rpm-build rpmlint git-core util-linux tar shadow systemd udev $(rpmspec -q --buildrequires "${topdir}/SPECS/cred-fuse.spec"); do
+        for pkg in rpm-build rpmlint git-core util-linux tar shadow systemd udev openssl $(rpmspec -q --buildrequires "${topdir}/SPECS/cred-fuse.spec"); do
             if ! rpm -q --whatprovides "$pkg" >/dev/null 2>&1; then
                 missing_pkgs+=("$pkg")
             fi
@@ -91,14 +101,45 @@ distro_pkg_install() {
     fi
     id cred-fuse
 
-    # Verify binaries are available
     which mount.cred-fuse cred-encrypt cred-decrypt >/dev/null
     echo "RPM installation verified."
+
+    # 3. Provision test users
+    TEST_DAEMON_USER="testdaemon"
+    TEST_REGULAR_USER="testuser"
+
+    if ! id "$TEST_DAEMON_USER" >/dev/null 2>&1; then
+        useradd -r -s /bin/sh "$TEST_DAEMON_USER"
+    fi
+
+    if ! id "$TEST_REGULAR_USER" >/dev/null 2>&1; then
+        useradd -u 1500 -s /bin/sh "$TEST_REGULAR_USER"
+    fi
+
+    # 4. Provision persistent TPM primary key
+    PUBKEY_FILE="${TEST_BASE_DIR}/tpm_pub.pem"
+    echo "Provisioning persistent TPM key via cred-decrypt --setup..."
+    tpm2_startup -c -T "device:${TPM_DEV}" 2>/dev/null || true
+    cred-decrypt --setup -c "$TPM_HANDLE" -T "device:${TPM_DEV}" -o "$PUBKEY_FILE"
+    chown root:root "$PUBKEY_FILE"
+    chmod 0644 "$PUBKEY_FILE"
+
     return 0
 }
 
-distro_pkg_uninstall() {
-    echo "=== [Distro: RPM] Uninstalling Package ==="
+distro_cleanup() {
+    echo "=== [Distro: RPM] Teardown & Cleanup ==="
+
+    # Evict persistent TPM key
+    if [ -n "${TPM_DEV:-}" ] && [ -n "${TPM_HANDLE:-}" ]; then
+        tpm2_evictcontrol -C o -c "$TPM_HANDLE" -T "device:${TPM_DEV}" 2>/dev/null || true
+    fi
+
+    # Remove test users
+    userdel -f testdaemon 2>/dev/null || true
+    userdel -f testuser 2>/dev/null || true
+
+    # Remove RPM package
     if command -v zypper >/dev/null 2>&1; then
         zypper --non-interactive rm -y cred-fuse cred-fuse-debuginfo cred-fuse-debugsource 2>/dev/null || true
     fi

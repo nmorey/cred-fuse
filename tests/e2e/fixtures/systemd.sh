@@ -37,6 +37,7 @@ fixture_mount() {
     local mount_dir="$2"
     local pubkey="$3"
     local tpm_dev="$4"
+    local tpm_handle="${5:-${TPM_HANDLE:-0x81010002}}"
 
     local unit_name
     unit_name=$(_systemd_unit_name "$mount_dir")
@@ -63,6 +64,7 @@ fixture_mount() {
     sed \
         -e "s|^What=.*|What=${source_dir}|" \
         -e "s|^Where=.*|Where=${mount_dir}|" \
+        -e "s|tpm_handle=[^,]*|tpm_handle=${tpm_handle}|" \
         -e "s|tpm_pubkey=[^,]*|tpm_pubkey=${pubkey}|" \
         -e "s|tcti=device:[^,]*|tcti=device:${tpm_dev}|" \
         -e "s|DeviceAllow=/dev/tpmrm[0-9]*|DeviceAllow=${tpm_dev}|" \

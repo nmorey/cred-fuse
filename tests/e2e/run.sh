@@ -6,25 +6,36 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 export REPO_ROOT
 
-# Parse arguments
-DISTRO=""
-FIXTURES_ARG="direct,systemd"
+# Defaults
+DISTRO="live"
+FIXTURES_ARG=""
 STRICT_FIXTURES=0
-SKIP_PKG=0
 NO_CLEANUP=0
+BIN_DIR=""
 TPM_DEV_ARG=""
+TPM_HANDLE="0x81010002"
+TEST_DAEMON_USER=""
+TEST_REGULAR_USER=""
+PUBKEY_FILE=""
 
 print_usage() {
     cat << EOF
 Usage: $0 [options]
 
+By default, $0 runs in safe 'live' mode: no packages installed/uninstalled,
+no users created/deleted, no TPM NVRAM mutated.
+
 Options:
-  --distro <name>       Package distro adapter (default: auto-detect, e.g. rpm)
-  --fixtures <list>     Comma-separated list of mount fixtures (default: direct,systemd)
-  --tpm-dev <device>    In-kernel TPM device (default: auto-detect /dev/tpmrm*)
-  --skip-pkg            Skip package build and installation step
-  --no-cleanup          Do not remove test environment or package upon exit
-  -h, --help            Show this help message
+  --distro <name>         Distro adapter: 'live' (default) or 'rpm'
+  --fixtures <list>       Comma-separated mount fixtures (default: direct for live, direct,systemd for rpm)
+  --bin-dir <path>        Directory containing binaries to prepend to PATH
+  --daemon-user <user>    Existing system daemon user with UID < 1000 (required for live)
+  --regular-user <user>   Existing regular user with UID >= 1000 (required for live)
+  --tpm-pubkey <path>     Path to exported TPM public key PEM file (required for live)
+  --tpm-handle <hex>      Persistent TPM handle in NVRAM (default: 0x81010002)
+  --tpm-dev <device>      In-kernel TPM device (default: auto-detect /dev/tpmrm*)
+  --no-cleanup            Do not remove test work directories upon exit
+  -h, --help              Show this help message
 EOF
 }
 
@@ -39,18 +50,34 @@ while [ $# -gt 0 ]; do
             STRICT_FIXTURES=1
             shift 2
             ;;
+        --bin-dir)
+            BIN_DIR="$2"
+            shift 2
+            ;;
+        --daemon-user)
+            TEST_DAEMON_USER="$2"
+            shift 2
+            ;;
+        --regular-user)
+            TEST_REGULAR_USER="$2"
+            shift 2
+            ;;
+        --tpm-pubkey)
+            PUBKEY_FILE="$2"
+            shift 2
+            ;;
+        --tpm-handle)
+            TPM_HANDLE="$2"
+            shift 2
+            ;;
         --tpm-dev)
             TPM_DEV_ARG="$2"
             shift 2
             ;;
-        --skip-pkg)
-            SKIP_PKG=1
-            shift
-            ;;
         --no-cleanup)
             NO_CLEANUP=1
             shift
-            ;;
+            ;;\
         -h|--help)
             print_usage
             exit 0
@@ -67,6 +94,24 @@ done
 if [ "$(id -u)" -ne 0 ]; then
     echo "Error: $0 must be run as root." >&2
     exit 1
+fi
+
+# Prepend binary directory to PATH if specified
+if [ -n "$BIN_DIR" ]; then
+    if [ ! -d "$BIN_DIR" ]; then
+        echo "Error: Specified --bin-dir '$BIN_DIR' does not exist." >&2
+        exit 1
+    fi
+    export PATH="$(cd "$BIN_DIR" && pwd):${PATH}"
+fi
+
+# Default fixtures based on distro
+if [ -z "$FIXTURES_ARG" ]; then
+    if [ "$DISTRO" = "live" ]; then
+        FIXTURES_ARG="direct"
+    else
+        FIXTURES_ARG="direct,systemd"
+    fi
 fi
 
 # Cleanup stack (LIFO)
@@ -88,46 +133,7 @@ run_cleanup() {
 }
 trap run_cleanup EXIT INT TERM
 
-# -------------------------------------------------------------
-# Phase 1: Distro Packaging & Installation
-# -------------------------------------------------------------
-if [ -z "$DISTRO" ]; then
-    for candidate in "${SCRIPT_DIR}/distros"/*.sh; do
-        if [ -f "$candidate" ]; then
-            source "$candidate"
-            if distro_detect; then
-                DISTRO="$(basename "$candidate" .sh)"
-                break
-            fi
-        fi
-    done
-fi
-
-if [ -z "$DISTRO" ]; then
-    echo "Error: Could not auto-detect Linux distribution. Specify with --distro <name>." >&2
-    exit 1
-fi
-
-DISTRO_FILE="${SCRIPT_DIR}/distros/${DISTRO}.sh"
-if [ ! -f "$DISTRO_FILE" ]; then
-    echo "Error: Distro adapter not found: $DISTRO_FILE" >&2
-    exit 1
-fi
-source "$DISTRO_FILE"
-
-if [ "$SKIP_PKG" -eq 0 ]; then
-    distro_pkg_install "$REPO_ROOT"
-    register_cleanup "distro_pkg_uninstall"
-else
-    echo "=== Skipping package build & installation (--skip-pkg) ==="
-fi
-
-# -------------------------------------------------------------
-# Phase 2: Environment Setup
-# -------------------------------------------------------------
-echo "=== Setting up hardware test environment ==="
-
-# 1. Discover TPM device
+# Discover TPM device
 TPM_DEV="$TPM_DEV_ARG"
 if [ -z "$TPM_DEV" ]; then
     for dev in /dev/tpmrm[0-9]*; do
@@ -149,50 +155,37 @@ if [ ! -c /dev/fuse ]; then
     exit 1
 fi
 
-# Ensure permissions across namespaces
+# Ensure device node permissions
 chown root:tss "$TPM_DEV" /dev/fuse 2>/dev/null || true
 chmod 0666 "$TPM_DEV" /dev/fuse 2>/dev/null || true
 
-# 2. Provision Test Users
-TEST_DAEMON_USER="testdaemon"
-TEST_REGULAR_USER="testuser"
-
-if ! id "$TEST_DAEMON_USER" >/dev/null 2>&1; then
-    useradd -r -s /bin/sh "$TEST_DAEMON_USER"
-    register_cleanup "userdel -f $TEST_DAEMON_USER"
-fi
-
-if ! id "$TEST_REGULAR_USER" >/dev/null 2>&1; then
-    useradd -u 1500 -s /bin/sh "$TEST_REGULAR_USER"
-    register_cleanup "userdel -f $TEST_REGULAR_USER"
-fi
-
-# 3. Create test work directories
+# Create test scratch directories
 TEST_BASE_DIR=$(mktemp -d -t cred-fuse-e2e-XXXXXX)
 chmod 0755 "$TEST_BASE_DIR"
 register_cleanup "rm -rf $TEST_BASE_DIR"
 
 SOURCE_DIR="${TEST_BASE_DIR}/source"
 MOUNT_DIR="${TEST_BASE_DIR}/credentials"
-PUBKEY_FILE="${TEST_BASE_DIR}/tpm_pub.pem"
-
 mkdir -p "$SOURCE_DIR" "$MOUNT_DIR"
 chown root:root "$TEST_BASE_DIR" "$SOURCE_DIR" "$MOUNT_DIR"
 chmod 0755 "$TEST_BASE_DIR" "$SOURCE_DIR" "$MOUNT_DIR"
 
-# 4. Provision persistent TPM primary key
-echo "Provisioning persistent TPM key via cred-decrypt --setup..."
-tpm2_startup -c -T "device:${TPM_DEV}" 2>/dev/null || true
-cred-decrypt --setup -c 0x81010002 -T "device:${TPM_DEV}" -o "$PUBKEY_FILE"
-chown root:root "$PUBKEY_FILE"
-chmod 0644 "$PUBKEY_FILE"
-register_cleanup "tpm2_evictcontrol -C o -c 0x81010002 -T 'device:${TPM_DEV}' 2>/dev/null || true"
+# Load Distro Adapter
+DISTRO_FILE="${SCRIPT_DIR}/distros/${DISTRO}.sh"
+if [ ! -f "$DISTRO_FILE" ]; then
+    echo "Error: Distro adapter not found: $DISTRO_FILE" >&2
+    exit 1
+fi
+source "$DISTRO_FILE"
 
-export SOURCE_DIR MOUNT_DIR PUBKEY_FILE TPM_DEV TEST_DAEMON_USER TEST_REGULAR_USER
+# Execute distro setup
+register_cleanup "distro_cleanup"
+distro_setup "$REPO_ROOT"
 
-# -------------------------------------------------------------
-# Phase 3: Execute Test Cases Across Requested Fixtures
-# -------------------------------------------------------------
+# Export variables for test cases
+export SOURCE_DIR MOUNT_DIR PUBKEY_FILE TPM_DEV TPM_HANDLE TEST_DAEMON_USER TEST_REGULAR_USER REPO_ROOT
+
+# Execute test cases across requested fixtures
 IFS=',' read -ra FIXTURES <<< "$FIXTURES_ARG"
 
 for fixture_name in "${FIXTURES[@]}"; do
@@ -221,7 +214,7 @@ for fixture_name in "${FIXTURES[@]}"; do
         echo "=========================================================="
 
         # Mount
-        fixture_mount "$SOURCE_DIR" "$MOUNT_DIR" "$PUBKEY_FILE" "$TPM_DEV"
+        fixture_mount "$SOURCE_DIR" "$MOUNT_DIR" "$PUBKEY_FILE" "$TPM_DEV" "$TPM_HANDLE"
 
         # Execute test cases
         for test_case in "${SCRIPT_DIR}/cases"/*.sh; do

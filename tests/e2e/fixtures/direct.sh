@@ -10,16 +10,18 @@ fixture_mount() {
     local mount_dir="$2"
     local pubkey="$3"
     local tpm_dev="$4"
+    local tpm_handle="${5:-${TPM_HANDLE:-0x81010002}}"
 
     local repo_root="${REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
     local template_file="${repo_root}/examples/credentials.mount"
-    local mount_opts="ro,default_permissions,allow_other,tpm_handle=0x81010002,tpm_pubkey=${pubkey},tcti=device:${tpm_dev}"
+    local mount_opts="ro,default_permissions,allow_other,tpm_handle=${tpm_handle},tpm_pubkey=${pubkey},tcti=device:${tpm_dev}"
 
     if [ -f "$template_file" ]; then
         local raw_opts
         raw_opts=$(grep '^Options=' "$template_file" | head -n1 | cut -d= -f2-)
         if [ -n "$raw_opts" ]; then
             mount_opts=$(echo "$raw_opts" | sed \
+                -e "s|tpm_handle=[^,]*|tpm_handle=${tpm_handle}|" \
                 -e "s|tpm_pubkey=[^,]*|tpm_pubkey=${pubkey}|" \
                 -e "s|tcti=device:[^,]*|tcti=device:${tpm_dev}|")
         fi
