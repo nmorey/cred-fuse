@@ -226,11 +226,6 @@ When modifying or extending `cred-fuse`, the following invariants **must never b
 
 ---
 
-## 8. Contributor & Agent Guidelines
+## 8. Development & Coding Rules
 
-When writing code or asking an AI agent to implement features:
-1. **Never allocate credential memory with `malloc()`**: Always use `malloc_mlock()` or the `cred_session_acquire()` lifecycle.
-2. **Never expose plaintext outside `cred_session`**: Decrypted data must never be passed to logging, error reporting, or temporary heap strings.
-3. **Keep `src/main.c` minimal**: Filesystem routing logic belongs in `backing_store.c`, cryptographic parsing belongs in `envelope_v3.c`, and session state belongs in `cred_session.c`.
-4. **Preserve fail-closed error semantics**: Any integrity failure (bad AAD, mismatched inode generation, quota exceeded, TPM lockout) must fail with a clean error code (`EACCES`, `EPERM`, `EMFILE`) and record an audit log event via `audit_log_auth_failure`.
-5. **Always add/update ADRs for architectural shifts**: Any change to envelope format, capability sets, or memory isolation models requires a new ADR in `docs/adr/`.
+For developer guidelines, security invariants, testing requirements, and commit rules, see [**`AGENTS.md`**](../../AGENTS.md).
