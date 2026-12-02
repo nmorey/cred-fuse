@@ -201,61 +201,13 @@ An example hardened systemd mount unit is available in [`examples/credentials.mo
 
 ---
 
-## Cryptographic Envelope Specification (CRED_ENV v3)
+## Architecture & Specifications
 
-```text
-+------------------------------------------------------------------------+
-| Common Header (16 bytes)                                               |
-|   magic: "CRED_ENV" (8B) | version: uint64 (8B, value = 3)             |
-+------------------------------------------------------------------------+
-| Fixed v3 Extension (34 bytes)                                          |
-|   recipient_count: uint16 (2B) | ciphertext_len: uint32 (4B)           |
-|   iv: 96-bit nonce (12B)       | tag: 128-bit AES-GCM tag (16B)        |
-+------------------------------------------------------------------------+
-| Recipient Descriptors (136 bytes each, count = recipient_count)        |
-|   key_id: SHA-256 of recipient ECC public key point (32B)              |
-|   ephemeral_pubkey: Fresh uncompressed P-256 curve point (64B)         |
-|   wrapped_secret: AES-256-KW wrapped ephemeral secret (40B)            |
-+------------------------------------------------------------------------+
-| Payload Ciphertext (ciphertext_len bytes)                              |
-|   AES-256-GCM encrypted credential payload                             |
-+------------------------------------------------------------------------+
-```
+For detailed architectural diagrams, process isolation models, and cryptographic specifications, see:
 
-### Cryptographic Operations
-
-1. **Secret Generation**: A fresh 32-byte `eph_secret` and 12-byte random `iv` are generated per envelope.
-2. **Ephemeral ECDH**: For each recipient, a fresh P-256 keypair is generated to compute shared secret:
-   ```text
-   Z = ECDH(ephemeral_priv, recipient_pub)
-   ```
-3. **Recipient Digest**: Computed over all recipient key IDs and ephemeral curve points:
-   ```text
-   recips_digest = SHA-256( (key_id || ephemeral_pubkey) for all recipients )
-   ```
-4. **Canonical AAD**:
-   ```text
-   AAD = "CRED_ENV" || version || recipient_count || recips_digest || iv || ciphertext_len || rel_path:mode
-   ```
-5. **Key Wrapping**: For each recipient:
-   ```text
-   KEK = HKDF-SHA256(Z, salt=iv, info=SHA-256(AAD))
-   wrapped_secret = AES-256-KW(KEK, eph_secret)
-   ```
-6. **Payload Encryption**:
-   ```text
-   aes_key = HKDF-SHA256(eph_secret, salt=iv, info="CRED_ENV_v3_AES256GCM")
-   ciphertext = AES-256-GCM(aes_key, iv, tag, AAD, plaintext)
-   ```
-
----
-
-## Architecture & Design
-
-For an in-depth breakdown of daemon architecture, process isolation (Supervisor vs. Worker), memory locking invariants, and multi-recipient cryptography, see:
-
-- [**System Architecture Guide**](docs/ARCHITECTURE.md): Component topology, request lifecycles, and security boundaries.
-- [**Architecture Decision Records (ADRs)**](docs/adr/): Design rationale and trade-offs for key decisions.
+- [**System Architecture Guide**](docs/arch/README.md): Process isolation (Supervisor vs. Worker), FUSE lowlevel request lifecycles, and core security invariants.
+- [**Cryptographic Envelope Specification (CRED_ENV v3)**](docs/arch/cred-env-v3.md): Header layout, multi-recipient descriptors, AAD binding, and key derivation pipeline.
+- [**Architecture Decision Records (ADRs)**](docs/adr/): Design rationale and trade-offs for individual decisions.
 
 ---
 

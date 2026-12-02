@@ -1,8 +1,10 @@
-# cred-fuse Architecture Guide
+# cred-fuse System Architecture Guide
 
 This document describes the runtime architecture, subsystem boundaries, data flows, and security invariants of `cred-fuse`. It serves as the primary system reference for developers and AI coding agents.
 
-For historical design decisions and trade-offs, consult the Architecture Decision Records in [`docs/adr/`](./adr/).
+For related architectural documentation:
+- [**Cryptographic Envelope Specification (CRED_ENV v3)**](cred-env-v3.md): Binary layout, key derivation schedule, and cryptographic operations.
+- [**Architecture Decision Records (ADRs)**](../adr/): Historical design rationale and trade-offs for key decisions.
 
 ---
 
@@ -69,7 +71,7 @@ To minimize the attack surface of the long-running daemon handling cryptographic
 │ • No FUSE request handling             │     CAP_AUDIT_WRITE (log audit events) │
 │ • No cryptographic material in memory  │ • Enforces PR_SET_NO_NEW_PRIVS         │
 │ • Installs kernel audit watch rules    │ • Sets SECBIT_NOROOT & LOCKED          │
-│ • Forwards SIGTERM/SIGINT/SIGHUP to child│ • Enforces mlockall(MCL_CURRENT|FUTURE)│
+│ • Forwards SIGTERM/INT/HUP to child    │ • Enforces mlockall(MCL_CURRENT|FUTURE)│
 │ • Waits on worker exit                 │ • Runs lowlevel FUSE event loop        │
 │ • Performs clean unmount on exit       │ • PR_SET_PDEATHSIG(SIGTERM) to parent  │
 └────────────────────────────────────────┴────────────────────────────────────────┘
@@ -98,7 +100,7 @@ The source code (`src/`) is decomposed into modular layers with strict separatio
 │ Backing Store Layer  │  │ Inode Table     │  │ Credential       │
 │ (backing_store.c)    │  │ (inode.c)       │  │ Session Manager  │
 │ • Path traversal     │  │ • ino <-> path  │  │ (cred_session.c) │
-│ • openat2 / O_NOFOLLOW│  │ • dev/ino check │  │ • Per-UID quotas │
+│ • openat2 / nofollow │  │ • dev/ino check │  │ • Per-UID quotas │
 │ • Virtual stat / size│  │ • Generation cnt│  │ • mlock buffer   │
 └──────────────┬───────┘  └─────────────────┘  └────────┬─────────┘
                │                                        │
@@ -187,39 +189,12 @@ A critical property of `cred-fuse` is that `ls -l /credentials` and `stat()` ret
 
 ## 5. Cryptographic Format (CRED_ENV v3)
 
-CRED_ENV v3 supports multi-recipient encryption using pure ECC NIST P-256 and standard cryptographic primitives:
+For the detailed specification, header field definitions, and mathematical derivation formulas, see [**Cryptographic Envelope Specification (CRED_ENV v3)**](cred-env-v3.md).
 
-```
-+-------------------------------------------------------------------------+
-| Common Header (16 bytes)                                                |
-|  - magic: "CRED_ENV" (8 bytes)                                          |
-|  - version: uint64_t = 3 (big-endian)                                   |
-+-------------------------------------------------------------------------+
-| Version 3 Header Extension (34 bytes)                                   |
-|  - recipient_count: uint16_t (1 .. 256)                                 |
-|  - ciphertext_len: uint32_t (big-endian)                                |
-|  - iv: 12 bytes (AES-GCM initialization vector)                         |
-|  - tag: 16 bytes (AES-GCM authentication tag)                           |
-+-------------------------------------------------------------------------+
-| Recipient Descriptors (recipient_count * 136 bytes)                     |
-|  [Recipient 0]                                                          |
-|    - key_id: 32 bytes (SHA-256 of recipient's uncompressed public key)  |
-|    - ephemeral_pubkey: 64 bytes (Uncompressed curve point X || Y)       |
-|    - wrapped_secret: 40 bytes (AES-256-KW RFC 3394 of 32-byte secret)   |
-|  [Recipient 1] ...                                                      |
-+-------------------------------------------------------------------------+
-| Ciphertext Payload (ciphertext_len bytes)                               |
-|  - AES-256-GCM encrypted credential body                                |
-|  - Additional Authenticated Data (AAD):                                 |
-|      AAD = normalized_relative_path || ":" || octal_mode_string         |
-|      Example: "services/db.pass:0400"                                   |
-+-------------------------------------------------------------------------+
-```
-
-### Cryptographic Properties
+Summary of cryptographic properties:
 * **Path & Mode Binding**: Renaming the file, moving it to another directory, or changing its file permissions in the backing store breaks AAD verification during `AES-256-GCM` decryption. Decryption fails closed (`-EACCES`).
-* **Hardware Key Confidentiality**: The TPM persistent key never leaves the hardware. The TPM only computes `Z = eph_pubkey * tpm_privkey`. HKDF and AES-KW unwrap the payload key inside host RAM.
-* **Bus Sniffing Resistance**: The ESYS TPM session uses transport session encryption (`TPM2_SE_HMAC` with parameter encryption) to protect `Z` across the physical SPI/I2C/LPC TPM bus.
+* **Hardware Key Confidentiality**: The TPM persistent key never leaves the hardware. The TPM only computes $Z = \text{eph\_pubkey} \times \text{tpm\_privkey}$. HKDF and AES-KW unwrap the payload key inside host RAM.
+* **Bus Sniffing Resistance**: The ESYS TPM session uses transport session encryption (`TPM2_SE_HMAC` with parameter encryption) to protect $Z$ across the physical SPI/I2C/LPC TPM bus.
 
 ---
 
