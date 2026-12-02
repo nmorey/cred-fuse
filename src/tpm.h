@@ -58,7 +58,7 @@ int validate_tcti(const char *tcti);
  *   - Exports public key to out_pubkey_path atomically.
  *   - Returns 0 on success (or negative errno on failure).
  */
-int tpm_setup_key(const char *tcti, uint32_t handle, const char *owner_auth, const char *out_pubkey_path);
+int tpm_setup_key(const char *tcti, uint32_t handle, const char *out_pubkey_path);
 
 /*
  * Cleanup any cached TPM state, locks, or sessions.
