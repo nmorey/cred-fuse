@@ -250,6 +250,15 @@ An example hardened systemd mount unit is available in [`examples/credentials.mo
 
 ---
 
+## Architecture & Design
+
+For an in-depth breakdown of daemon architecture, process isolation (Supervisor vs. Worker), memory locking invariants, and multi-recipient cryptography, see:
+
+- [**System Architecture Guide**](docs/ARCHITECTURE.md): Component topology, request lifecycles, and security boundaries.
+- [**Architecture Decision Records (ADRs)**](docs/adr/): Design rationale and trade-offs for key decisions.
+
+---
+
 ## Building & Testing
 
 ### Dependencies
