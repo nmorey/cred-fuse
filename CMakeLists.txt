@@ -1,5 +1,18 @@
 cmake_minimum_required(VERSION 3.15)
-project(cred-fuse C)
+project(cred-fuse VERSION 3.0 LANGUAGES C)
+
+# Verify project version matches cred-fuse.spec
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cred-fuse.spec")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/cred-fuse.spec" _SPEC_VERSION_LINE REGEX "^Version:[ \t]*[0-9]")
+    if(_SPEC_VERSION_LINE)
+        string(REGEX REPLACE "^Version:[ \t]*([0-9]+(\\.[0-9]+)*).*" "\\1" _SPEC_VERSION "${_SPEC_VERSION_LINE}")
+        if(NOT (_SPEC_VERSION STREQUAL PROJECT_VERSION OR _SPEC_VERSION STREQUAL "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}"))
+            message(FATAL_ERROR "Version mismatch: CMake project version (${PROJECT_VERSION}) does not match cred-fuse.spec (${_SPEC_VERSION})")
+        endif()
+    endif()
+endif()
+
+add_compile_definitions(CRED_FUSE_VERSION="${PROJECT_VERSION}")
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -O2 -g -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -Werror=format-security -fPIE")
