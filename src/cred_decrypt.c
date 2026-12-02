@@ -23,6 +23,10 @@
 #include "pubkey.h"
 #include "envelope.h"
 
+#ifndef CRED_FUSE_VERSION
+#error "CRED_FUSE_VERSION must be defined"
+#endif
+
 struct cred_fuse_opts global_opts = {0};
 int mlockall_active = 0;
 
@@ -51,6 +55,7 @@ static void print_usage(const char *prog) {
             "Optional arguments:\n"
             "  -i, --input <path>      Input encrypted file (default: stdin)\n"
             "  -o, --output <path>     Output plaintext file (default: stdout)\n"
+            "  -V, --version           Display version information and exit\n"
             "  -h, --help              Show this help message\n",
             prog, prog, prog);
 }
@@ -149,12 +154,13 @@ int main(int argc, char *argv[]) {
         {"output",     required_argument, NULL, 'o'},
         {"inspect",    no_argument,       NULL, 'I'},
         {"setup",      no_argument,       NULL, 1000},
+        {"version",    no_argument,       NULL, 'V'},
         {"help",       no_argument,       NULL, 'h'},
         {NULL, 0, NULL, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "c:p:m:k:T:i:o:Ih", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "c:p:m:k:T:i:o:IVh", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'c': handle_str = optarg; break;
             case 'p': rel_path = optarg; break;
@@ -165,6 +171,9 @@ int main(int argc, char *argv[]) {
             case 'o': out_path = optarg; break;
             case 'I': do_inspect = 1; break;
             case 1000: do_setup = 1; break;
+            case 'V':
+                printf("cred-decrypt %s\n", CRED_FUSE_VERSION);
+                return 0;
             case 'h':
                 print_usage(argv[0]);
                 return 0;

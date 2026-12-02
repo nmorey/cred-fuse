@@ -57,6 +57,10 @@
 #include "backing_store.h"
 #include "cred_session.h"
 
+#ifndef CRED_FUSE_VERSION
+#error "CRED_FUSE_VERSION must be defined"
+#endif
+
 #define MAX_ALLOWED_FILE_SIZE 65536
 #define MAX_ALLOWED_OPEN_FILES 65536
 #define TPM_SAFE_DEFAULT_MAX_THREADS 5
@@ -68,6 +72,7 @@ enum {
     KEY_RO,
     KEY_DEFAULT_PERMISSIONS,
     KEY_FORBIDDEN_MOUNT_OPT,
+    KEY_VERSION,
 };
 
 static int is_ro = 0;
@@ -88,6 +93,8 @@ static const struct fuse_opt cred_opts[] = {
     FUSE_OPT_KEY("suid", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("dev", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("exec", KEY_FORBIDDEN_MOUNT_OPT),
+    FUSE_OPT_KEY("-V", KEY_VERSION),
+    FUSE_OPT_KEY("--version", KEY_VERSION),
 #ifndef CRED_FUSE_INSECURE_TEST_BUILD
     FUSE_OPT_KEY("-d", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("debug", KEY_FORBIDDEN_MOUNT_OPT),
@@ -102,6 +109,11 @@ static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outa
     if (key == KEY_FORBIDDEN_MOUNT_OPT) {
         fprintf(stderr, "Error: Mount option '%s' is forbidden.\n", arg);
         return -1;
+    }
+
+    if (key == KEY_VERSION) {
+        printf("mount.cred-fuse %s\n", CRED_FUSE_VERSION);
+        exit(0);
     }
 
     if (key == KEY_RO) {
@@ -586,6 +598,13 @@ int main(int argc, char *argv[]) {
     int ret = -1;
 
     memset(&opts, 0, sizeof(opts));
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0) {
+            printf("mount.cred-fuse %s\n", CRED_FUSE_VERSION);
+            return 0;
+        }
+    }
 
 #ifndef CRED_FUSE_ENABLE_SWTPM
     if (geteuid() != 0) {
