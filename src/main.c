@@ -55,6 +55,7 @@
 #include "envelope.h"
 #include "inode.h"
 #include "backing_store.h"
+#include "cred_session.h"
 
 #define MAX_ALLOWED_FILE_SIZE 65536
 #define MAX_ALLOWED_OPEN_FILES 65536
@@ -118,22 +119,6 @@ static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outa
         return 0; /* Consume the first non-option argument as source_dir */
     }
     return 1; /* Keep other arguments (like the mountpoint) */
-}
-
-/*
- * Design note on per-UID open file limits:
- * System daemons (UID < MAX_SYSTEM_UID) receive dedicated slots 0..999 to
- * ensure autostart services have guaranteed access to HW-encrypted credentials.
- * Non-system users (UID >= MAX_SYSTEM_UID) intentionally share a single slot
- * (MAX_SYSTEM_UID) as interactive users are expected to utilize dedicated
- * credential stores (e.g., password managers) rather than this filesystem.
- */
-#define MAX_SYSTEM_UID 1000
-#define UID_COUNTER_SLOTS (MAX_SYSTEM_UID + 1)
-static int open_files_per_uid[UID_COUNTER_SLOTS];
-
-static inline uint16_t uid_to_slot(uid_t uid) {
-    return (uid < MAX_SYSTEM_UID) ? (uint16_t)uid : (uint16_t)MAX_SYSTEM_UID;
 }
 
 static inline int is_allowed_caller(fuse_req_t req) {
@@ -230,21 +215,12 @@ static void cred_ll_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
         fuse_reply_err(req, EACCES);
         return;
     }
-    struct decrypted_node *node = NULL;
-    int err_code = 0;
 
     // Only allow read-only access and reject write/creation/truncation/append flags
     if ((fi->flags & O_ACCMODE) != O_RDONLY || 
         (fi->flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0) {
         reply_err_and_audit(req, EACCES, "open", ino, NULL);
         return;
-    }
-
-    uint16_t uid_slot = uid_to_slot(fuse_req_ctx(req)->uid);
-    int current = __atomic_add_fetch(&open_files_per_uid[uid_slot], 1, __ATOMIC_SEQ_CST);
-    if (current > global_opts.max_open_files) {
-        err_code = ENFILE;
-        goto err_decrement;
     }
 
     uint8_t *enc_data = NULL;
@@ -255,97 +231,58 @@ static void cred_ll_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
 
     int r = backing_store_read_envelope(ino, &enc_data, &enc_len, &file_mode, &plain_size, &path);
     if (r < 0) {
-        err_code = -r;
-        goto err_decrement;
+        reply_err_and_audit(req, -r, "open", ino, NULL);
+        return;
     }
 
     fi->direct_io = 1;
 
-    node = malloc(sizeof(struct decrypted_node));
-    if (!node) {
-        free(enc_data);
-        free(path);
-        err_code = ENOMEM;
-        goto err_decrement;
-    }
-    memset(node, 0, sizeof(*node));
-    node->uid_slot = uid_slot;
-
-    r = decrypt_envelope(enc_data, enc_len, path, file_mode, node);
+    const struct fuse_ctx *ctx = fuse_req_ctx(req);
+    cred_session_t session = NULL;
+    r = cred_session_acquire(ctx->uid, enc_data, enc_len, path, file_mode, plain_size, &session);
     free(enc_data);
+
     if (r < 0) {
         free(path);
-        err_code = -r;
-        goto err_free_node;
+        reply_err_and_audit(req, -r, "open", ino, NULL);
+        return;
     }
 
-    if (node->len != plain_size) {
-        free(path);
-        err_code = EBADMSG;
-        goto err_free_node;
-    }
-
-    _Static_assert(sizeof(node) <= sizeof(fi->fh), "pointer must fit in fuse fh");
-    fi->fh = (typeof(fi->fh))node;
+    fi->fh = cred_session_to_fh(session);
 
     if (audit_is_active()) {
-        const struct fuse_ctx *ctx = fuse_req_ctx(req);
         audit_log_open_success(global_opts.mountpoint, path,
                                ctx->uid, ctx->gid, ctx->pid);
     }
 
     free(path);
     if (fuse_reply_open(req, fi) < 0) {
-        clean_decrypted_node(node);
-        free(node);
-        __atomic_sub_fetch(&open_files_per_uid[uid_slot], 1, __ATOMIC_SEQ_CST);
+        cred_session_release(session);
     }
-    return;
-
-err_free_node:
-    clean_decrypted_node(node);
-    free(node);
-err_decrement:
-    __atomic_sub_fetch(&open_files_per_uid[uid_slot], 1, __ATOMIC_SEQ_CST);
-    reply_err_and_audit(req, err_code, "open", ino, NULL);
 }
 
 /* 4. READ: Secure low-level zero-copy data reply directly from our mlocked buffer */
 static void cred_ll_read(fuse_req_t req, fuse_ino_t ino __attribute__((unused)),
 			 size_t size, off_t off, struct fuse_file_info *fi) {
-    struct decrypted_node *node = (struct decrypted_node *)fi->fh;
-    if (!node || !node->buf) {
-        reply_err_and_audit(req, EIO, "read", ino, NULL);
+    cred_session_t session = cred_session_from_fh(fi->fh);
+    const void *data = NULL;
+    size_t len = 0;
+
+    int r = cred_session_read(session, off, size, &data, &len);
+    if (r < 0) {
+        reply_err_and_audit(req, -r, "read", ino, NULL);
         return;
     }
 
-    if (off < 0) {
-        reply_err_and_audit(req, EINVAL, "read", ino, NULL);
-        return;
-    }
-
-    if ((uint64_t)off >= (uint64_t)node->len) {
-        fuse_reply_buf(req, NULL, 0);
-        return;
-    }
-
-    size_t avail = node->len - off;
-    if (size > avail) {
-        size = avail;
-    }
-
-    fuse_reply_buf(req, (const char *)node->buf + off, size);
+    fuse_reply_buf(req, data, len);
 }
 
 /* 5. RELEASE: Secure cleanup and resource recycling */
 static void cred_ll_release(fuse_req_t req, fuse_ino_t ino __attribute__((unused)),
 			    struct fuse_file_info *fi) {
-    struct decrypted_node *node = (struct decrypted_node *)fi->fh;
-    if (node) {
-        uint16_t uid_slot = node->uid_slot;
-        clean_decrypted_node(node);
-        free(node);
-        __atomic_sub_fetch(&open_files_per_uid[uid_slot], 1, __ATOMIC_SEQ_CST);
+    cred_session_t session = cred_session_from_fh(fi->fh);
+    if (session) {
+        cred_session_release(session);
     }
     fuse_reply_err(req, 0);
 }
@@ -774,6 +711,12 @@ int main(int argc, char *argv[]) {
         goto err_early;
     }
 
+    if (cred_session_mgr_init(global_opts.max_open_files) != 0) {
+        fprintf(stderr, "Failed to initialize credential session manager\n");
+        ret = 1;
+        goto err_early;
+    }
+
     if (!global_opts.tcti) {
         global_opts.tcti = strdup("device:/dev/tpmrm0");
         if (!global_opts.tcti) {
@@ -960,6 +903,7 @@ int main(int argc, char *argv[]) {
         fuse_session_destroy(se);
 
         free(opts.mountpoint);
+        cred_session_mgr_cleanup();
         backing_store_cleanup();
         if (global_opts.source_dir_fd >= 0) {
             close(global_opts.source_dir_fd);
@@ -1078,6 +1022,7 @@ err_opts:
     free(opts.mountpoint);
 err_early:
     tpm_cleanup();
+    cred_session_mgr_cleanup();
     backing_store_cleanup();
     if (global_opts.source_dir_fd >= 0) {
         close(global_opts.source_dir_fd);

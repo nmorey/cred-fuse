@@ -25,6 +25,7 @@ add_executable(mount.cred-fuse
     src/main.c
     src/tpm_esys.c
     src/secure_mem.c
+    src/cred_session.c
     src/pubkey.c
     src/inode.c
     src/backing_store.c
@@ -100,6 +101,12 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
     target_link_libraries(test_backing_store PRIVATE ${FUSE3_LIBRARIES} OpenSSL::Crypto ${TSS2_MU_LIBRARIES})
     target_compile_definitions(test_backing_store PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
     add_test(NAME test_backing_store COMMAND test_backing_store)
+
+    add_executable(test_cred_session tests/mock/test_cred_session.c src/cred_session.c src/secure_mem.c)
+    target_include_directories(test_cred_session PRIVATE src ${OPENSSL_INCLUDE_DIR})
+    target_link_libraries(test_cred_session PRIVATE OpenSSL::Crypto)
+    target_compile_definitions(test_cred_session PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
+    add_test(NAME test_cred_session COMMAND test_cred_session)
 
     add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(test_setup PROPERTIES FIXTURES_SETUP tpm_fuse_fixture)
