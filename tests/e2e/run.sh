@@ -178,12 +178,51 @@ if [ ! -f "$DISTRO_FILE" ]; then
 fi
 source "$DISTRO_FILE"
 
+# CI reporting helpers (GitHub Actions)
+ci_group_start() {
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "::group::$1"
+    fi
+}
+
+ci_group_end() {
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "::endgroup::"
+    fi
+}
+
+ci_error() {
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+        echo "::error file=$1,title=$2::$3"
+    fi
+}
+
+ci_summary_init() {
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        {
+            echo "### E2E & Hardware Integration Test Results"
+            echo ""
+            echo "| Fixture | Test Case | Status | Duration |"
+            echo "| :--- | :--- | :---: | :---: |"
+        } >> "$GITHUB_STEP_SUMMARY"
+    fi
+}
+
+ci_summary_row() {
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        echo "| \`$1\` | \`$2\` | $3 | $4s |" >> "$GITHUB_STEP_SUMMARY"
+    fi
+}
+
 # Execute distro setup
 register_cleanup "distro_cleanup"
 distro_setup "$REPO_ROOT"
 
 # Export variables for test cases
 export SOURCE_DIR MOUNT_DIR PUBKEY_FILE TPM_DEV TPM_HANDLE TEST_DAEMON_USER TEST_REGULAR_USER REPO_ROOT
+
+# Initialize CI summary
+ci_summary_init
 
 # Execute test cases across requested fixtures
 IFS=',' read -ra FIXTURES <<< "$FIXTURES_ARG"
@@ -201,6 +240,7 @@ for fixture_name in "${FIXTURES[@]}"; do
 
         if ! fixture_is_supported; then
             if [ "$STRICT_FIXTURES" -eq 1 ]; then
+                ci_error "$FIXTURE_FILE" "Fixture Unsupported" "Required fixture '${fixture_name}' is not supported in this environment!"
                 echo "Error: Required fixture '${fixture_name}' is not supported in this environment!" >&2
                 exit 1
             else
@@ -219,8 +259,32 @@ for fixture_name in "${FIXTURES[@]}"; do
         # Execute test cases
         for test_case in "${SCRIPT_DIR}/cases"/*.sh; do
             if [ -x "$test_case" ]; then
-                echo "Running test: $(basename "$test_case")..."
-                bash "$test_case"
+                case_name=$(basename "$test_case")
+                ci_group_start "[Fixture: ${fixture_name}] ${case_name}"
+                echo "Running test: ${case_name}..."
+
+                start_time=$(date +%s%N 2>/dev/null || date +%s)
+                case_status=0
+
+                bash "$test_case" || case_status=$?
+
+                end_time=$(date +%s%N 2>/dev/null || date +%s)
+                duration="0.0"
+                if [ ${#start_time} -gt 10 ]; then
+                    duration=$(awk -v s="$start_time" -v e="$end_time" 'BEGIN { printf "%.2f", (e - s) / 1000000000 }')
+                else
+                    duration=$((end_time - start_time))
+                fi
+
+                if [ "$case_status" -eq 0 ]; then
+                    ci_summary_row "$fixture_name" "$case_name" "🟢 PASS" "$duration"
+                    ci_group_end
+                else
+                    ci_error "$test_case" "E2E Test Failed (${fixture_name} - ${case_name})" "Test case ${case_name} failed under fixture '${fixture_name}'"
+                    ci_summary_row "$fixture_name" "$case_name" "🔴 FAIL" "$duration"
+                    ci_group_end
+                    exit 1
+                fi
             fi
         done
 

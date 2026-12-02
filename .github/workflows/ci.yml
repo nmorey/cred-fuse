@@ -11,7 +11,7 @@ jobs:
     name: Ubuntu Unit & Insecure Test Build
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: Install dependencies
       run: |
@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
       with:
         fetch-depth: 0
 
@@ -73,10 +73,10 @@ jobs:
         sudo chmod 666 /dev/tpm* /dev/tpmrm* /dev/fuse
 
     - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v3
+      uses: docker/setup-buildx-action@v4
 
     - name: Build and Cache openSUSE CI Image
-      uses: docker/build-push-action@v5
+      uses: docker/build-push-action@v7
       with:
         context: .
         file: tests/e2e/Dockerfile.ci
@@ -106,7 +106,21 @@ jobs:
           sleep 0.5
         done
 
-        docker exec cred-fuse-systemd ./tests/e2e/run.sh --distro rpm --fixtures direct,systemd
+        E2E_EXIT=0
+        docker exec \
+          -e GITHUB_ACTIONS=true \
+          -e GITHUB_STEP_SUMMARY=/src/step_summary.md \
+          cred-fuse-systemd ./tests/e2e/run.sh --distro rpm --fixtures direct,systemd || E2E_EXIT=$?
+
+        if [ -f step_summary.md ]; then
+          cat step_summary.md >> "$GITHUB_STEP_SUMMARY"
+          rm -f step_summary.md
+        fi
+
         docker stop -t 2 cred-fuse-systemd
         docker rm -f cred-fuse-systemd
+
+        if [ "$E2E_EXIT" -ne 0 ]; then
+          exit "$E2E_EXIT"
+        fi
 
