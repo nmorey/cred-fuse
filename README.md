@@ -194,6 +194,7 @@ Options:
 - `tcti=<spec>`: (Optional) TCTI backend string, e.g. `device:/dev/tpmrm0` (default: `device:/dev/tpmrm0`).
 - `max_open_files=<N>`: (Optional) Max concurrent open files per UID (default: `1024`, ceiling: `65536`).
 - `max_file_size=<bytes>`: (Optional) Max plaintext credential size (default: `65536` bytes).
+- `max_threads=<N>`: (Optional) Max concurrent worker threads (default: `5`, warning threshold: `> 10`) to protect `/dev/tpmrm0` from session exhaustion.
 
 ### Systemd Integration
 
