@@ -73,11 +73,35 @@ enum {
     KEY_DEFAULT_PERMISSIONS,
     KEY_FORBIDDEN_MOUNT_OPT,
     KEY_VERSION,
+    KEY_HELP,
 };
 
 static int is_ro = 0;
 static int has_default_permissions = 0;
 int mlockall_active = 0;
+
+static void print_usage(const char *prog) {
+    printf("Usage: %s <source_dir> <mountpoint> -o tpm_handle=<hex>,tpm_pubkey=<path> [options]\n\n"
+           "Mounts a read-only FUSE filesystem exposing decrypted TPM-bound credentials.\n\n"
+           "Required arguments:\n"
+           "  <source_dir>                 Encrypted backing store directory (owned by root, mode <= 0755)\n"
+           "  <mountpoint>                 Target mount point\n"
+           "  -o tpm_handle=<hex>          Persistent TPM 2.0 key handle (e.g. 0x81010002)\n"
+           "  -o tpm_pubkey=<path>         Path to pinned ECC NIST P-256 public key (PEM or TSS2 TPM2B_PUBLIC)\n\n"
+           "Required mount options:\n"
+           "  -o ro                        Read-only filesystem mount\n"
+           "  -o default_permissions       Enforce kernel DAC permissions authenticated in envelopes\n\n"
+           "Optional mount options:\n"
+           "  -o tcti=<spec>               TCTI config string (default: device:/dev/tpmrm0)\n"
+           "  -o max_open_files=<N>        Max open credential files per UID (default: 1024, ceiling: 65536)\n"
+           "  -o max_file_size=<bytes>     Max credential plaintext size in bytes (default/max: 65536)\n"
+           "  -o max_threads=<N>           Max concurrent worker threads (default: 5, ceiling: 10)\n"
+           "  -o allow_other               Allow non-root users (system daemons) to access credentials\n\n"
+           "Standard options:\n"
+           "  -h, --help                   Display this help message and exit\n"
+           "  -V, --version                Display version information and exit\n",
+           prog);
+}
 
 #define CRED_OPT(t, p) { t, offsetof(struct cred_fuse_opts, p), 1 }
 static const struct fuse_opt cred_opts[] = {
@@ -95,6 +119,8 @@ static const struct fuse_opt cred_opts[] = {
     FUSE_OPT_KEY("exec", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("-V", KEY_VERSION),
     FUSE_OPT_KEY("--version", KEY_VERSION),
+    FUSE_OPT_KEY("-h", KEY_HELP),
+    FUSE_OPT_KEY("--help", KEY_HELP),
 #ifndef CRED_FUSE_INSECURE_TEST_BUILD
     FUSE_OPT_KEY("-d", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("debug", KEY_FORBIDDEN_MOUNT_OPT),
@@ -113,6 +139,11 @@ static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outa
 
     if (key == KEY_VERSION) {
         printf("mount.cred-fuse %s\n", CRED_FUSE_VERSION);
+        exit(0);
+    }
+
+    if (key == KEY_HELP) {
+        print_usage("mount.cred-fuse");
         exit(0);
     }
 
@@ -604,6 +635,10 @@ int main(int argc, char *argv[]) {
             printf("mount.cred-fuse %s\n", CRED_FUSE_VERSION);
             return 0;
         }
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        }
     }
 
 #ifndef CRED_FUSE_ENABLE_SWTPM
@@ -639,9 +674,9 @@ int main(int argc, char *argv[]) {
     }
 
     if (!global_opts.source_dir || !global_opts.tpm_handle_str || !global_opts.tpm_pubkey) {
-        fprintf(stderr, "Usage: %s <source_dir> <mountpoint> -o tpm_handle=<hex>,tpm_pubkey=<path> [options]\n", argv[0]);
-        fprintf(stderr, "Missing required arguments:\n"
-                        "  <source_dir>\n  -o tpm_handle=<hex>\n  -o tpm_pubkey=<path>\n");
+        fprintf(stderr, "Error: Missing required arguments:\n"
+                        "  <source_dir>\n  -o tpm_handle=<hex>\n  -o tpm_pubkey=<path>\n\n");
+        print_usage(argv[0]);
         ret = 1;
         goto err_early;
     }
