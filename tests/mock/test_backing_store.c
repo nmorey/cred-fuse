@@ -186,9 +186,15 @@ int main(void) {
     assert(backing_store_read_envelope(child_ino, &enc_buf, &enc_len, &file_mode, &plain_size, &resolved_path) == -ESTALE);
     printf("[PASS] backing_store_read_envelope detects inode identity mismatch (-ESTALE)\n");
 
-    // Restore identity for subsequent tests
+    // Test unrecorded identity fails closed (backing_ino == 0)
     struct stat real_st;
     stat(valid_file, &real_st);
+    set_inode_identity(child_ino, real_st.st_dev, 0);
+    assert(check_inode_identity(child_ino, real_st.st_dev, real_st.st_ino) == 0);
+    assert(backing_store_read_envelope(child_ino, &enc_buf, &enc_len, &file_mode, &plain_size, &resolved_path) == -ESTALE);
+    printf("[PASS] backing_store fails closed on unrecorded identity\n");
+
+    // Restore identity for subsequent tests
     set_inode_identity(child_ino, real_st.st_dev, real_st.st_ino);
 
     // 9. Test permissions enforcement (Reject group/world writable)
