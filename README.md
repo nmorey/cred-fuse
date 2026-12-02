@@ -228,10 +228,34 @@ make -j$(nproc)
 sudo make install
 ```
 
-### Build & Run Tests (using swtpm)
+### Build & Run Tests
+
+`cred-fuse` features three testing tiers. For complete documentation, CI Docker orchestration, and test case details, see the [**Testing Guide**](docs/TESTING.md).
+
+#### 1. Mock Unit & Integration Tests (CTest)
+Fast unprivileged developer tests using local software TPM stubs:
 ```bash
 mkdir build && cd build
 cmake -DCRED_FUSE_INSECURE_TEST_BUILD=ON ..
 make -j$(nproc)
 ctest --output-on-failure
+```
+
+#### 2. Containerized E2E Suite (Docker + swtpm)
+Uses the host kernel's `tpm_vtpm_proxy` module to pass a virtual TPM device into an openSUSE container running systemd, mirroring the GitHub Actions CI environment:
+```bash
+# See docs/TESTING.md for full Docker + swtpm setup instructions
+docker exec cred-fuse-systemd ./tests/e2e/run.sh --distro rpm --fixtures direct,systemd
+```
+
+#### 3. Live Hardware E2E Test
+Runs zero-footprint integration tests on physical host hardware or a staging VM with a provisioned TPM 2.0 without modifying host packages, accounts, or NVRAM:
+```bash
+# Build release binaries in a scratch directory and run live E2E suite
+(rm -rf build-live && mkdir build-live && cd build-live && cmake .. && make -j$(nproc))
+sudo ./tests/e2e/run.sh \
+  --bin-dir ./build-live \
+  --daemon-user <daemon_user> \
+  --regular-user <regular_user> \
+  --tpm-pubkey /etc/cred-fuse/tpm_pubkey.pem
 ```
