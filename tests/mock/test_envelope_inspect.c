@@ -255,6 +255,13 @@ static void test_file_descriptor_inspection(void) {
     res = envelope_inspect_file_version(fd, raw_v3_size, 65536, 0, &ed);
     assert(res == 77);
     assert(ed.version == CRED_ENV_VERSION_3);
+    assert(ed.plaintext_len == 77);
+    assert(ed.v3.recipient_count == 2);
+    assert(ed.v3.ciphertext_len == 77);
+    assert(ed.v3.recipients == NULL);
+    assert(ed.v3.ciphertext == NULL);
+    assert(ed.v3.iv == NULL);
+    assert(ed.v3.tag == NULL);
     printf("  [PASS] Current v3 file descriptor inspection accepted by mount and CLI\n");
 
     close(fd);

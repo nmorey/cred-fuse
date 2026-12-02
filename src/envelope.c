@@ -370,7 +370,14 @@ ssize_t envelope_inspect_file_version(int fd, off_t raw_size, size_t max_size,
         bytes_read += (size_t)r;
     }
 
-    return envelope_inspect_header_version((const struct cred_env_hdr *)buf, bytes_read, raw_size, max_size, min_version, out);
+    ssize_t ret = envelope_inspect_header_version((const struct cred_env_hdr *)buf, bytes_read, raw_size, max_size, min_version, out);
+    if (out) {
+        out->v3.recipients = NULL;
+        out->v3.ciphertext = NULL;
+        out->v3.iv = NULL;
+        out->v3.tag = NULL;
+    }
+    return ret;
 }
 
 ssize_t envelope_inspect_header(const struct cred_env_hdr *hdr, size_t hdr_len,
