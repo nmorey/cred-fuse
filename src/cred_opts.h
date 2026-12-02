@@ -9,10 +9,19 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <openssl/crypto.h>
 
 #define MAX_ALLOWED_FILE_SIZE 65536
 
+extern char **environ;
+
 static inline void sanitize_process_env(void) {
+    if (environ) {
+        for (char **ep = environ; *ep != NULL; ep++) {
+            OPENSSL_cleanse(*ep, strlen(*ep));
+        }
+    }
     clearenv();
 }
 
