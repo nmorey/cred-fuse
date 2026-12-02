@@ -16,6 +16,13 @@ struct cred_session {
     uint16_t uid_slot;
 };
 
+/*
+ * Design note on per-UID open file limits (see ADR 0008):
+ * System daemons (UID < MAX_SYSTEM_UID) receive dedicated slots 0..999 to
+ * ensure autostart services have guaranteed access to HW-encrypted credentials
+ * and cannot starve other services. Non-system users share a single slot.
+ * A shared global quota is rejected by design to prevent cross-service DoS.
+ */
 static int session_max_open_files = 1024;
 static int open_files_per_uid[UID_COUNTER_SLOTS];
 
