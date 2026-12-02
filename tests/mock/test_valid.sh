@@ -13,7 +13,7 @@ rm -rf "${WORKDIR}/source"/*
 
 # Create test vector for this test
 echo -n "valid-secret" > "${WORKDIR}/valid.txt"
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
 rm -f "${WORKDIR}/valid.txt"
 cp "${WORKDIR}/source/valid.enc" "${WORKDIR}/source/swapped.enc"
 chmod 644 "${WORKDIR}/source/swapped.enc"
@@ -41,19 +41,19 @@ if [ "$(cat "${WORKDIR}/credentials/valid.enc")" != "valid-secret" ]; then
 fi
 echo "TEST: Valid file: Success"
 
-echo "Testing RSA-OAEP label cross-file substitution rejection..."
+echo "Testing AAD cross-file path substitution rejection..."
 if cat "${WORKDIR}/credentials/swapped.enc" 2>/dev/null; then
-    echo "ERROR: Swapped RSA file was decrypted despite path mismatch"
+    echo "ERROR: Swapped file was decrypted despite path mismatch"
     exit 1
 fi
-echo "TEST: RSA-OAEP label cross-file substitution rejection: Success"
+echo "TEST: AAD cross-file path substitution rejection: Success"
 
-echo "Testing RSA-OAEP label permission tampering rejection..."
+echo "Testing AAD permission tampering rejection..."
 chmod 600 "${WORKDIR}/source/valid.enc"
 if cat "${WORKDIR}/credentials/valid.enc" 2>/dev/null; then
-    echo "ERROR: RSA file was decrypted despite mode mismatch"
+    echo "ERROR: File was decrypted despite mode mismatch"
     exit 1
 fi
 chmod 644 "${WORKDIR}/source/valid.enc"
-echo "TEST: RSA-OAEP label permission tampering rejection: Success"
+echo "TEST: AAD permission tampering rejection: Success"
 

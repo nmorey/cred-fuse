@@ -15,16 +15,16 @@ rm -rf "${WORKDIR}/source"/*
 echo -n "valid-secret" > "${WORKDIR}/valid.txt"
 
 # perms.enc: 400
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/perms.enc" 0400
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/perms.enc" 0400
 
 # valid.enc: 644
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
 
 # write_perms.enc: 777 (should be rejected as group- and world-writable)
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/write_perms.enc" 0777
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/write_perms.enc" 0777
 
 # suid_perms.enc: 4755
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/suid_perms.enc" 04700
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/suid_perms.enc" 04700
 
 # subdir with 0755 permissions
 mkdir -p "${WORKDIR}/source/subdir"

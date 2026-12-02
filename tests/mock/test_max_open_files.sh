@@ -14,13 +14,13 @@ rm -rf "${WORKDIR}/source"/*
 echo -n "valid-secret" > "${WORKDIR}/valid.txt"
 
 # Create valid.enc
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
 
 # Create perms.enc
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/perms.enc" 0400
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/perms.enc" 0400
 
 # Create late.enc
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/late.enc" 0644
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/late.enc" 0644
 
 rm -f "${WORKDIR}/valid.txt"
 
