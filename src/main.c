@@ -54,7 +54,8 @@
 #include "secure_mem.h"
 #include "envelope.h"
 #include "inode.h"
-#include "path.h"
+#include "backing_store.h"
+#include "cred_session.h"
 
 #define MAX_ALLOWED_FILE_SIZE 65536
 #define MAX_ALLOWED_OPEN_FILES 65536
@@ -120,22 +121,6 @@ static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outa
     return 1; /* Keep other arguments (like the mountpoint) */
 }
 
-/*
- * Design note on per-UID open file limits:
- * System daemons (UID < MAX_SYSTEM_UID) receive dedicated slots 0..999 to
- * ensure autostart services have guaranteed access to HW-encrypted credentials.
- * Non-system users (UID >= MAX_SYSTEM_UID) intentionally share a single slot
- * (MAX_SYSTEM_UID) as interactive users are expected to utilize dedicated
- * credential stores (e.g., password managers) rather than this filesystem.
- */
-#define MAX_SYSTEM_UID 1000
-#define UID_COUNTER_SLOTS (MAX_SYSTEM_UID + 1)
-static int open_files_per_uid[UID_COUNTER_SLOTS];
-
-static inline uint16_t uid_to_slot(uid_t uid) {
-    return (uid < MAX_SYSTEM_UID) ? (uint16_t)uid : (uint16_t)MAX_SYSTEM_UID;
-}
-
 static inline int is_allowed_caller(fuse_req_t req) {
 #ifndef CRED_FUSE_INSECURE_TEST_BUILD
     if (fuse_req_ctx(req)->uid >= MAX_SYSTEM_UID) {
@@ -175,81 +160,27 @@ static void cred_ll_forget(fuse_req_t req, fuse_ino_t ino, uint64_t nlookup) {
     fuse_reply_none(req);
 }
 
-static int is_valid_name(const char *name) {
-    if (!name || *name == '\0') {
-        return 0;
-    }
-    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-        return 0;
-    }
-    for (int i = 0; name[i] != '\0'; i++) {
-        char c = name[i];
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-              c == '_' || c == '.' || c == '-')) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static void sanitize_stat_mode(struct stat *st) {
-    if (S_ISREG(st->st_mode)) {
-        st->st_mode &= ~(S_IWUSR | S_IWGRP | S_IWOTH | S_IXUSR | S_IXGRP | S_IXOTH | S_ISUID | S_ISGID | S_ISVTX);
-    } else {
-        st->st_mode &= ~(S_IWUSR | S_IWGRP | S_IWOTH | S_ISUID | S_ISGID);
-    }
-}
-
 /* 1. LOOKUP: Translate a path component to an inode */
 static void cred_ll_lookup(fuse_req_t req, fuse_ino_t parent, const char *name) {
     if (!is_allowed_caller(req)) {
         fuse_reply_err(req, EACCES);
         return;
     }
-    if (!is_valid_name(name)) {
-        reply_err_and_audit(req, ENOENT, "lookup", parent, "invalid_name");
-        return;
-    }
+
     struct fuse_entry_param e;
-    char *parent_path = get_inode_path(parent);
-    if (!parent_path) {
-        reply_err_and_audit(req, errno, "lookup", parent, name);
-        return;
-    }
-
-    char rel_path[PATH_MAX];
-    int path_err = join_paths(rel_path, sizeof(rel_path), parent_path, name);
-    free(parent_path);
-    if (path_err < 0) {
-        reply_err_and_audit(req, -path_err, "lookup", parent, name);
-        return;
-    }
-
-    struct stat st;
-    int fd = open_and_validate_path(rel_path, &st);
-    if (fd < 0) {
-        reply_err_and_audit(req, -fd, "lookup", parent, name);
-        return;
-    }
-    close(fd);
-
-    fuse_ino_t new_ino = add_inode(rel_path, 1);
-    if (new_ino == 0) {
-        reply_err_and_audit(req, errno, "lookup", parent, name);
-        return;
-    }
-    set_inode_identity(new_ino, st.st_dev, st.st_ino);
-
     memset(&e, 0, sizeof(e));
-    e.ino = new_ino;
+
+    int r = backing_store_lookup(parent, name, &e.attr, &e.ino);
+    if (r < 0) {
+        reply_err_and_audit(req, -r, "lookup", parent, name);
+        return;
+    }
+
     e.attr_timeout = 1.0;
     e.entry_timeout = 1.0;
-    e.attr = st;
-    e.attr.st_ino = e.ino;
-    sanitize_stat_mode(&e.attr);
 
     if (fuse_reply_entry(req, &e) < 0) {
-        inode_forget(new_ino, 1);
+        inode_forget(e.ino, 1);
     }
 }
 
@@ -261,15 +192,12 @@ static void cred_ll_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_inf
         return;
     }
     struct stat st;
-    int fd = open_and_validate_ino(ino, &st);
-    if (fd < 0) {
-        reply_err_and_audit(req, -fd, "getattr", ino, NULL);
+    int r = backing_store_stat_ino(ino, &st);
+    if (r < 0) {
+        reply_err_and_audit(req, -r, "getattr", ino, NULL);
         return;
     }
-    close(fd);
 
-    st.st_ino = ino;
-    sanitize_stat_mode(&st);
     fuse_reply_attr(req, &st, 1.0);
 }
 
@@ -287,9 +215,6 @@ static void cred_ll_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
         fuse_reply_err(req, EACCES);
         return;
     }
-    int fd = -1;
-    struct decrypted_node *node = NULL;
-    int err_code = 0;
 
     // Only allow read-only access and reject write/creation/truncation/append flags
     if ((fi->flags & O_ACCMODE) != O_RDONLY || 
@@ -298,124 +223,90 @@ static void cred_ll_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
         return;
     }
 
-    uint16_t uid_slot = uid_to_slot(fuse_req_ctx(req)->uid);
-    int current = __atomic_add_fetch(&open_files_per_uid[uid_slot], 1, __ATOMIC_SEQ_CST);
-    if (current > global_opts.max_open_files) {
-        err_code = ENFILE;
-        goto err_decrement;
-    }
+    uint8_t *enc_data = NULL;
+    size_t enc_len = 0;
+    mode_t file_mode = 0;
+    size_t plain_size = 0;
+    char *path = NULL;
 
-    struct stat st;
-    fd = open_and_validate_ino(ino, &st);
-    if (fd < 0) {
-        err_code = -fd;
-        goto err_decrement;
-    }
-
-    if (!check_inode_identity(ino, st.st_dev, st.st_ino)) {
-        err_code = ESTALE;
-        goto err_close;
+    int r = backing_store_read_envelope(ino, &enc_data, &enc_len, &file_mode, &plain_size, &path);
+    if (r < 0) {
+        reply_err_and_audit(req, -r, "open", ino, NULL);
+        return;
     }
 
     fi->direct_io = 1;
 
-    char *path = get_inode_path(ino);
-    if (!path) {
-        err_code = errno ? errno : ENOENT;
-        goto err_close;
-    }
+    const struct fuse_ctx *ctx = fuse_req_ctx(req);
+    cred_session_t session = NULL;
+    r = cred_session_acquire(ctx->uid, enc_data, enc_len, path, file_mode, plain_size, &session);
+    free(enc_data);
 
-    node = malloc(sizeof(struct decrypted_node));
-    if (!node) {
-        err_code = ENOMEM;
-        goto err_free_path;
-    }
-    memset(node, 0, sizeof(*node));
-    node->uid_slot = uid_slot;
-
-    int r = decrypt_credential(fd, path, node);
     if (r < 0) {
-        err_code = -r;
-        goto err_free_node;
+        free(path);
+        reply_err_and_audit(req, -r, "open", ino, NULL);
+        return;
     }
 
-    if (node->len != (size_t)st.st_size) {
-        err_code = EBADMSG;
-        goto err_free_node;
-    }
-
-    _Static_assert(sizeof(node) <= sizeof(fi->fh), "pointer must fit in fuse fh");
-    fi->fh = (typeof(fi->fh))node;
-    close(fd);
+    fi->fh = cred_session_to_fh(session);
 
     if (audit_is_active()) {
-        const struct fuse_ctx *ctx = fuse_req_ctx(req);
         audit_log_open_success(global_opts.mountpoint, path,
                                ctx->uid, ctx->gid, ctx->pid);
     }
 
     free(path);
     if (fuse_reply_open(req, fi) < 0) {
-        clean_decrypted_node(node);
-        free(node);
-        __atomic_sub_fetch(&open_files_per_uid[uid_slot], 1, __ATOMIC_SEQ_CST);
+        cred_session_release(session);
     }
-    return;
-
-err_free_node:
-    clean_decrypted_node(node);
-    free(node);
-err_free_path:
-    free(path);
-err_close:
-    close(fd);
-err_decrement:
-    __atomic_sub_fetch(&open_files_per_uid[uid_slot], 1, __ATOMIC_SEQ_CST);
-    reply_err_and_audit(req, err_code, "open", ino, NULL);
 }
 
 /* 4. READ: Secure low-level zero-copy data reply directly from our mlocked buffer */
 static void cred_ll_read(fuse_req_t req, fuse_ino_t ino __attribute__((unused)),
 			 size_t size, off_t off, struct fuse_file_info *fi) {
-    struct decrypted_node *node = (struct decrypted_node *)fi->fh;
-    if (!node || !node->buf) {
-        reply_err_and_audit(req, EIO, "read", ino, NULL);
+    cred_session_t session = cred_session_from_fh(fi->fh);
+    const void *data = NULL;
+    size_t len = 0;
+
+    int r = cred_session_read(session, off, size, &data, &len);
+    if (r < 0) {
+        reply_err_and_audit(req, -r, "read", ino, NULL);
         return;
     }
 
-    if (off < 0) {
-        reply_err_and_audit(req, EINVAL, "read", ino, NULL);
-        return;
-    }
-
-    if ((uint64_t)off >= (uint64_t)node->len) {
-        fuse_reply_buf(req, NULL, 0);
-        return;
-    }
-
-    size_t avail = node->len - off;
-    if (size > avail) {
-        size = avail;
-    }
-
-    fuse_reply_buf(req, (const char *)node->buf + off, size);
+    fuse_reply_buf(req, data, len);
 }
 
 /* 5. RELEASE: Secure cleanup and resource recycling */
 static void cred_ll_release(fuse_req_t req, fuse_ino_t ino __attribute__((unused)),
 			    struct fuse_file_info *fi) {
-    struct decrypted_node *node = (struct decrypted_node *)fi->fh;
-    if (node) {
-        uint16_t uid_slot = node->uid_slot;
-        clean_decrypted_node(node);
-        free(node);
-        __atomic_sub_fetch(&open_files_per_uid[uid_slot], 1, __ATOMIC_SEQ_CST);
+    cred_session_t session = cred_session_from_fh(fi->fh);
+    if (session) {
+        cred_session_release(session);
     }
     fuse_reply_err(req, 0);
 }
 
 /* 6. READDIR: Formats directory entries directly */
 #define MAX_READDIR_BUF_SIZE 65536
+
+struct cred_readdir_ctx {
+    fuse_req_t req;
+    char *buf;
+    size_t size;
+    size_t used;
+};
+
+static int cred_readdir_entry_cb(const char *name, const struct stat *st, off_t next_off, void *user_data) {
+    struct cred_readdir_ctx *ctx = (struct cred_readdir_ctx *)user_data;
+    size_t entry_size = fuse_add_direntry(ctx->req, NULL, 0, name, NULL, 0);
+    if (ctx->used + entry_size > ctx->size) {
+        return 1; // stop iteration (buffer full)
+    }
+    fuse_add_direntry(ctx->req, ctx->buf + ctx->used, ctx->size - ctx->used, name, st, next_off);
+    ctx->used += entry_size;
+    return 0; // continue
+}
 
 static void cred_ll_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi) {
     (void)fi;
@@ -436,158 +327,28 @@ static void cred_ll_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t o
         size = MAX_READDIR_BUF_SIZE;
     }
 
-    char *rel_path = get_inode_path(ino);
-    if (!rel_path) {
-        reply_err_and_audit(req, errno, "readdir", ino, NULL);
-        return;
-    }
-
-    struct stat st;
-    int dir_fd = open_and_validate_path(rel_path, &st);
-    if (dir_fd < 0) {
-        free(rel_path);
-        reply_err_and_audit(req, -dir_fd, "readdir", ino, NULL);
-        return;
-    }
-
-    DIR *dp = fdopendir(dir_fd);
-    if (!dp) {
-        close(dir_fd);
-        free(rel_path);
-        reply_err_and_audit(req, errno, "readdir", ino, NULL);
-        return;
-    }
-
     char *buf = malloc(size);
     if (!buf) {
-        closedir(dp);
-        free(rel_path);
         reply_err_and_audit(req, ENOMEM, "readdir", ino, NULL);
         return;
     }
 
-    size_t used = 0;
+    struct cred_readdir_ctx ctx = {
+        .req = req,
+        .buf = buf,
+        .size = size,
+        .used = 0,
+    };
 
-    if (off <= 0) {
-        size_t entry_size = fuse_add_direntry(req, NULL, 0, ".", NULL, 0);
-        if (used + entry_size <= size) {
-            struct stat dot_st;
-            memset(&dot_st, 0, sizeof(dot_st));
-            dot_st.st_ino = ino;
-            dot_st.st_mode = S_IFDIR;
-            fuse_add_direntry(req, buf + used, size - used, ".", &dot_st, 1);
-            used += entry_size;
-        } else {
-            goto done;
-        }
+    int r = backing_store_list_dir(ino, off, cred_readdir_entry_cb, &ctx);
+    if (r < 0) {
+        free(buf);
+        reply_err_and_audit(req, -r, "readdir", ino, NULL);
+        return;
     }
 
-    if (off <= 1) {
-        size_t entry_size = fuse_add_direntry(req, NULL, 0, "..", NULL, 0);
-        if (used + entry_size <= size) {
-            fuse_ino_t parent_ino = 1;
-            const char *last_slash = strrchr(rel_path, '/');
-            if (last_slash && last_slash > rel_path) {
-                size_t parent_len = (size_t)(last_slash - rel_path);
-                if (parent_len < PATH_MAX) {
-                    char parent_rel_path[PATH_MAX];
-                    memcpy(parent_rel_path, rel_path, parent_len);
-                    parent_rel_path[parent_len] = '\0';
-                    fuse_ino_t resolved = add_inode(parent_rel_path, 0);
-                    if (resolved != 0) {
-                        parent_ino = resolved;
-                    }
-                }
-            }
-            struct stat dotdot_st;
-            memset(&dotdot_st, 0, sizeof(dotdot_st));
-            dotdot_st.st_ino = parent_ino;
-            dotdot_st.st_mode = S_IFDIR;
-            fuse_add_direntry(req, buf + used, size - used, "..", &dotdot_st, 2);
-            used += entry_size;
-        } else {
-            goto done;
-        }
-    }
-
-    off_t cur_idx = 2;
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
-            continue;
-        }
-
-        off_t this_idx = cur_idx++;
-        if (this_idx < off) {
-            continue;
-        }
-
-        if (!is_valid_name(de->d_name)) {
-            continue; // Skip any entries with invalid/unsafe names
-        }
-
-        if (de->d_type == DT_LNK) {
-            continue; // Skip symbolic links entirely
-        }
-
-        size_t entry_size = fuse_add_direntry(req, NULL, 0, de->d_name, NULL, 0);
-        if (used + entry_size > size) {
-            break;
-        }
-
-        // Construct the relative path of this entry to validate and register/find its inode
-        char entry_rel_path[PATH_MAX];
-        if (join_paths(entry_rel_path, sizeof(entry_rel_path), rel_path, de->d_name) < 0) {
-            continue;
-        }
-
-        struct stat tmp_st;
-        memset(&tmp_st, 0, sizeof(tmp_st));
-        if (de->d_type == DT_REG || de->d_type == DT_UNKNOWN) {
-            int fd = open_and_validate_path(entry_rel_path, &tmp_st);
-            if (fd < 0) {
-                continue; // Skip invalid, unmanaged, or symlinked files cleanly
-            }
-            close(fd);
-        }
-
-        fuse_ino_t entry_ino;
-        switch (de->d_type) {
-        case DT_REG:
-        case DT_UNKNOWN:
-        case DT_DIR:
-            entry_ino = add_inode(entry_rel_path, 0);
-            if (entry_ino && tmp_st.st_ino != 0) {
-                set_inode_identity(entry_ino, tmp_st.st_dev, tmp_st.st_ino);
-            }
-            break;
-        default:
-            entry_ino = find_inode(entry_rel_path);
-            break;
-        }
-        if (!entry_ino) {
-            continue;
-        }
-
-        struct stat entry_st;
-        memset(&entry_st, 0, sizeof(entry_st));
-        entry_st.st_ino = entry_ino;
-        if (de->d_type == DT_DIR) {
-            entry_st.st_mode = S_IFDIR;
-        } else if (de->d_type == DT_REG) {
-            entry_st.st_mode = S_IFREG;
-        } else if (de->d_type == DT_UNKNOWN) {
-            entry_st.st_mode = S_ISDIR(tmp_st.st_mode) ? S_IFDIR : S_IFREG;
-        }
-        fuse_add_direntry(req, buf + used, size - used, de->d_name, &entry_st, this_idx + 1);
-        used += entry_size;
-    }
-
-done:
-    closedir(dp);
-    fuse_reply_buf(req, used > 0 ? buf : NULL, used);
+    fuse_reply_buf(req, ctx.used > 0 ? buf : NULL, ctx.used);
     free(buf);
-    free(rel_path);
 }
 
 /* 8. GETXATTR: Forward LSM/SELinux extended attributes; reject unauthenticated POSIX ACLs */
@@ -607,19 +368,10 @@ static void cred_ll_getxattr(fuse_req_t req, fuse_ino_t ino, const char *name, s
         return;
     }
 
-    struct stat st;
-    int fd = open_and_validate_ino(ino, &st);
-    if (fd < 0) {
-        reply_err_and_audit(req, -fd, "getxattr", ino, name);
-        return;
-    }
-
     if (size == 0) {
-        ssize_t res = fgetxattr(fd, name, NULL, 0);
-        int saved_errno = errno;
-        close(fd);
+        ssize_t res = backing_store_getxattr(ino, name, NULL, 0);
         if (res < 0) {
-            fuse_reply_err(req, saved_errno);
+            fuse_reply_err(req, (int)-res);
         } else {
             fuse_reply_xattr(req, (size_t)res);
         }
@@ -627,25 +379,20 @@ static void cred_ll_getxattr(fuse_req_t req, fuse_ino_t ino, const char *name, s
     }
 
     if (size > 65536) {
-        close(fd);
         fuse_reply_err(req, ERANGE);
         return;
     }
 
     char *buf = malloc(size);
     if (!buf) {
-        close(fd);
         fuse_reply_err(req, ENOMEM);
         return;
     }
 
-    ssize_t res = fgetxattr(fd, name, buf, size);
-    int saved_errno = errno;
-    close(fd);
-
+    ssize_t res = backing_store_getxattr(ino, name, buf, size);
     if (res < 0) {
         free(buf);
-        fuse_reply_err(req, saved_errno);
+        fuse_reply_err(req, (int)-res);
     } else {
         fuse_reply_buf(req, buf, (size_t)res);
         free(buf);
@@ -958,6 +705,18 @@ int main(int argc, char *argv[]) {
         goto err_early;
     }
 
+    if (backing_store_init(global_opts.source_dir_fd, (size_t)global_opts.max_file_size) != 0) {
+        fprintf(stderr, "Failed to initialize backing store\n");
+        ret = 1;
+        goto err_early;
+    }
+
+    if (cred_session_mgr_init(global_opts.max_open_files) != 0) {
+        fprintf(stderr, "Failed to initialize credential session manager\n");
+        ret = 1;
+        goto err_early;
+    }
+
     if (!global_opts.tcti) {
         global_opts.tcti = strdup("device:/dev/tpmrm0");
         if (!global_opts.tcti) {
@@ -1144,6 +903,8 @@ int main(int argc, char *argv[]) {
         fuse_session_destroy(se);
 
         free(opts.mountpoint);
+        cred_session_mgr_cleanup();
+        backing_store_cleanup();
         if (global_opts.source_dir_fd >= 0) {
             close(global_opts.source_dir_fd);
         }
@@ -1261,6 +1022,8 @@ err_opts:
     free(opts.mountpoint);
 err_early:
     tpm_cleanup();
+    cred_session_mgr_cleanup();
+    backing_store_cleanup();
     if (global_opts.source_dir_fd >= 0) {
         close(global_opts.source_dir_fd);
     }

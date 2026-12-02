@@ -607,7 +607,7 @@ void tpm_cleanup(void) {
     pthread_mutex_unlock(&pinned_key.lock);
 }
 
-int tpm_setup_key(const char *tcti, uint32_t handle, const char *owner_auth, const char *out_pubkey_path) {
+int tpm_setup_key(const char *tcti, uint32_t handle, const char *out_pubkey_path) {
     if (!out_pubkey_path || *out_pubkey_path == '\0') {
         fprintf(stderr, "Error: Output public key path is required.\n");
         return -EINVAL;
@@ -645,29 +645,6 @@ int tpm_setup_key(const char *tcti, uint32_t handle, const char *owner_auth, con
         return -ENODEV;
     }
     Esys_SetTimeout(esys_ctx, TPM_TIMEOUT_MS);
-
-    // Set Owner authorization if provided
-    TPM2B_AUTH auth_val = {0};
-    if (owner_auth && *owner_auth) {
-        size_t auth_len = strlen(owner_auth);
-        if (auth_len > sizeof(auth_val.buffer)) {
-            fprintf(stderr, "Error: Owner authorization string is too long (max %zu bytes).\n", sizeof(auth_val.buffer));
-            Esys_Finalize(&esys_ctx);
-            Tss2_TctiLdr_Finalize(&tcti_ctx);
-            return -EINVAL;
-        }
-        auth_val.size = (uint16_t)auth_len;
-        memcpy(auth_val.buffer, owner_auth, auth_len);
-    }
-    rc = Esys_TR_SetAuth(esys_ctx, ESYS_TR_RH_OWNER, &auth_val);
-    OPENSSL_cleanse(&auth_val, sizeof(auth_val));
-    if (rc != TSS2_RC_SUCCESS) {
-        syslog(LOG_ERR, "tpm_setup_key: Esys_TR_SetAuth failed: %s (0x%x)", Tss2_RC_Decode(rc), rc);
-        fprintf(stderr, "Error: Failed to set Owner authorization: %s (0x%x)\n", Tss2_RC_Decode(rc), rc);
-        Esys_Finalize(&esys_ctx);
-        Tss2_TctiLdr_Finalize(&tcti_ctx);
-        return -EPERM;
-    }
 
     // Probe persistent handle
     TPMS_CAPABILITY_DATA *cap_data = NULL;

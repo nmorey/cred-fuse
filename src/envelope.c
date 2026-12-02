@@ -174,7 +174,7 @@ int do_aes_decrypt(const uint8_t *iv,
 
     if (ciphertext_len > 0) {
         if (EVP_DecryptUpdate(ctx, plain, &len1, ciphertext, (int)ciphertext_len) != 1) {
-            ret_err = -EACCES;
+            ret_err = -EBADMSG;
             goto decrypt_update_err;
         }
     }
@@ -185,7 +185,7 @@ int do_aes_decrypt(const uint8_t *iv,
     }
 
     if (EVP_DecryptFinal_ex(ctx, plain + len1, &len2) != 1) {
-        ret_err = -EACCES;
+        ret_err = -EBADMSG;
         goto decrypt_final_err;
     }
 
@@ -370,7 +370,14 @@ ssize_t envelope_inspect_file_version(int fd, off_t raw_size, size_t max_size,
         bytes_read += (size_t)r;
     }
 
-    return envelope_inspect_header_version((const struct cred_env_hdr *)buf, bytes_read, raw_size, max_size, min_version, out);
+    ssize_t ret = envelope_inspect_header_version((const struct cred_env_hdr *)buf, bytes_read, raw_size, max_size, min_version, out);
+    if (out) {
+        out->v3.recipients = NULL;
+        out->v3.ciphertext = NULL;
+        out->v3.iv = NULL;
+        out->v3.tag = NULL;
+    }
+    return ret;
 }
 
 ssize_t envelope_inspect_header(const struct cred_env_hdr *hdr, size_t hdr_len,

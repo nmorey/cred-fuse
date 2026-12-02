@@ -372,9 +372,8 @@ int check_inode_identity(fuse_ino_t ino, dev_t dev, ino_t backing_ino) {
     pthread_rwlock_rdlock(&inode_lock);
     if (is_inode_active(slot) && inodes[slot].full_ino == ino) {
         if (inodes[slot].backing_ino == 0) {
-            // Not recorded yet, treat as matching
             pthread_rwlock_unlock(&inode_lock);
-            return 1;
+            return 0; // Fail closed if identity unrecorded
         }
         int match = (inodes[slot].dev == dev && inodes[slot].backing_ino == backing_ino);
         pthread_rwlock_unlock(&inode_lock);
