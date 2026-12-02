@@ -143,6 +143,7 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
         test_lockout
         test_multi_recipient
         test_cli_setup
+        test_cli_inspect
     )
 
     foreach(subtest ${subtests})
