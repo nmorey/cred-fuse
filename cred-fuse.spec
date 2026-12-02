@@ -77,5 +77,8 @@ ctest --output-on-failure .
 %{_bindir}/cred-encrypt
 %{_bindir}/cred-decrypt
 %{_sysusersdir}/cred-fuse.conf
+%{_mandir}/man8/mount.cred-fuse.8*
+%{_mandir}/man1/cred-encrypt.1*
+%{_mandir}/man1/cred-decrypt.1*
 
 %changelog
