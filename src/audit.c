@@ -263,18 +263,16 @@ static int safe_audit_log(const char *msg, int res) {
         }
     }
 
-    if (res != 0 && tokens < 1.0) {
+    if (tokens < 1.0) {
         dropped_count++;
         pthread_mutex_unlock(&audit_lock);
-        return -1; /* Rate limited success event */
+        return -1; /* Rate limited */
     }
 
-    if (res != 0) {
-        tokens -= 1.0;
-    }
+    tokens -= 1.0;
 
     if (dropped_count > 0) {
-        syslog(LOG_WARNING, "safe_audit_log: %u success audit events were dropped due to rate limiting", dropped_count);
+        syslog(LOG_WARNING, "safe_audit_log: %u audit events were dropped due to rate limiting", dropped_count);
         dropped_count = 0;
     }
 

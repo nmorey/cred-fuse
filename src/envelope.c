@@ -174,7 +174,7 @@ int do_aes_decrypt(const uint8_t *iv,
 
     if (ciphertext_len > 0) {
         if (EVP_DecryptUpdate(ctx, plain, &len1, ciphertext, (int)ciphertext_len) != 1) {
-            ret_err = -EACCES;
+            ret_err = -EBADMSG;
             goto decrypt_update_err;
         }
     }
@@ -185,7 +185,7 @@ int do_aes_decrypt(const uint8_t *iv,
     }
 
     if (EVP_DecryptFinal_ex(ctx, plain + len1, &len2) != 1) {
-        ret_err = -EACCES;
+        ret_err = -EBADMSG;
         goto decrypt_final_err;
     }
 
