@@ -48,6 +48,7 @@ add_executable(mount.cred-fuse
     src/audit.c
     src/audit_rules.c
     src/sandbox.c
+    src/path_safety.c
     ${ENVELOPE_SOURCES}
 )
 
@@ -71,6 +72,7 @@ add_executable(cred-encrypt
     src/cred_encrypt.c
     src/secure_mem.c
     src/pubkey.c
+    src/path_safety.c
     ${ENVELOPE_SOURCES}
 )
 
@@ -89,6 +91,7 @@ add_executable(cred-decrypt
     src/tpm_esys.c
     src/secure_mem.c
     src/pubkey.c
+    src/path_safety.c
     ${ENVELOPE_SOURCES}
 )
 
@@ -111,12 +114,12 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
     target_compile_definitions(cred-decrypt PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
 
     enable_testing()
-    add_executable(test_envelope_inspect tests/mock/test_envelope_inspect.c src/secure_mem.c src/pubkey.c ${ENVELOPE_SOURCES})
+    add_executable(test_envelope_inspect tests/mock/test_envelope_inspect.c src/secure_mem.c src/pubkey.c src/path_safety.c ${ENVELOPE_SOURCES})
     target_include_directories(test_envelope_inspect PRIVATE src ${OPENSSL_INCLUDE_DIR} ${TSS2_MU_INCLUDE_DIRS})
     target_link_libraries(test_envelope_inspect PRIVATE OpenSSL::Crypto ${TSS2_MU_LIBRARIES})
     add_test(NAME test_envelope_inspect COMMAND test_envelope_inspect)
 
-    add_executable(test_backing_store tests/mock/test_backing_store.c src/backing_store.c src/inode.c src/secure_mem.c src/pubkey.c ${ENVELOPE_SOURCES})
+    add_executable(test_backing_store tests/mock/test_backing_store.c src/backing_store.c src/inode.c src/secure_mem.c src/pubkey.c src/path_safety.c ${ENVELOPE_SOURCES})
     target_include_directories(test_backing_store PRIVATE src ${FUSE3_INCLUDE_DIRS} ${OPENSSL_INCLUDE_DIR} ${TSS2_MU_INCLUDE_DIRS})
     target_link_libraries(test_backing_store PRIVATE ${FUSE3_LIBRARIES} OpenSSL::Crypto ${TSS2_MU_LIBRARIES})
     target_compile_definitions(test_backing_store PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
@@ -137,6 +140,10 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
     target_include_directories(test_sandbox PRIVATE src ${LIBSECCOMP_INCLUDE_DIRS})
     target_link_libraries(test_sandbox PRIVATE ${LIBSECCOMP_LIBRARIES})
     add_test(NAME test_sandbox COMMAND test_sandbox)
+
+    add_executable(test_path_safety tests/mock/test_path_safety.c src/path_safety.c)
+    target_include_directories(test_path_safety PRIVATE src)
+    add_test(NAME test_path_safety COMMAND test_path_safety)
 
     add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(test_setup PROPERTIES FIXTURES_SETUP tpm_fuse_fixture)

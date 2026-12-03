@@ -57,6 +57,7 @@
 #include "backing_store.h"
 #include "cred_session.h"
 #include "sandbox.h"
+#include "path_safety.h"
 
 #ifndef CRED_FUSE_VERSION
 #error "CRED_FUSE_VERSION must be defined"
@@ -682,28 +683,19 @@ int main(int argc, char *argv[]) {
         goto err_early;
     }
 
-    char *abs_source_dir = realpath(global_opts.source_dir, NULL);
-    if (!abs_source_dir) {
-        perror("Failed to resolve absolute path of source_dir");
-        ret = 1;
-        goto err_early;
-    }
-    if (strcmp(abs_source_dir, "/") == 0) {
-        fprintf(stderr, "Error: Root directory '/' is not allowed as source_dir.\n");
-        free(abs_source_dir);
-        ret = 1;
-        goto err_early;
-    }
-    free(global_opts.source_dir);
-    global_opts.source_dir = abs_source_dir;
-    global_opts.source_dir_len = strlen(abs_source_dir);
-
-    global_opts.source_dir_fd = open(global_opts.source_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    global_opts.source_dir_fd = open_no_symlinks(global_opts.source_dir,
+                                                 O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (global_opts.source_dir_fd < 0) {
-        perror("Failed to open source_dir");
+        if (errno == ELOOP) {
+            fprintf(stderr, "Error: source_dir '%s' must not contain any symbolic links.\n",
+                    global_opts.source_dir);
+        } else {
+            perror("Failed to open source_dir");
+        }
         ret = 1;
         goto err_early;
     }
+
     struct stat sd_st;
     if (fstat(global_opts.source_dir_fd, &sd_st) != 0) {
         perror("Failed to stat source_dir");
@@ -725,6 +717,22 @@ int main(int argc, char *argv[]) {
         ret = 1;
         goto err_early;
     }
+
+    char *abs_source_dir = fd_to_canonical_path(global_opts.source_dir_fd);
+    if (!abs_source_dir) {
+        perror("Failed to resolve canonical path of source_dir");
+        ret = 1;
+        goto err_early;
+    }
+    if (strcmp(abs_source_dir, "/") == 0) {
+        fprintf(stderr, "Error: Root directory '/' is not allowed as source_dir.\n");
+        free(abs_source_dir);
+        ret = 1;
+        goto err_early;
+    }
+    free(global_opts.source_dir);
+    global_opts.source_dir = abs_source_dir;
+    global_opts.source_dir_len = strlen(abs_source_dir);
 
     if (!is_ro) {
         fprintf(stderr, "Error: Must be mounted with the 'ro' (read-only) option.\n");
