@@ -1,0 +1,112 @@
+.TH CRED-DECRYPT 1 "December 2026" "cred-fuse 3.0" "User Commands"
+.SH NAME
+cred-decrypt \- decrypt, inspect, or provision TPM 2.0-bound credentials
+.SH SYNOPSIS
+.B cred-decrypt
+.BI \-c " handle"
+.BI \-p " rel_path"
+.BI \-m " octal_mode"
+.BI \-k " pubkey"
+[\c
+.BI \-T " tcti" ]
+[\c
+.BI \-i " in_file" ]
+[\c
+.BI \-o " out_file" ]
+.br
+.B cred-decrypt
+.BR \-I " | " \-\-inspect
+[\c
+.BI \-i " in_file" " | " \fIin_file\fR]
+[\c
+.BI \-k " pubkey" ]
+.br
+.B cred-decrypt
+.BR \-\-setup
+.BI \-o " pubkey_out"
+[\c
+.BI \-c " handle" ]
+[\c
+.BI \-T " tcti" ]
+.br
+.B cred-decrypt
+.BR \-V " | " \-\-version
+.br
+.B cred-decrypt
+.BR \-h " | " \-\-help
+.SH DESCRIPTION
+.B cred-decrypt
+is a multi-purpose command-line utility for managing CRED_ENV v3 credentials. It operates in three primary modes:
+.TP
+.B Decryption (default)
+Decrypts an encrypted envelope using a hardware TPM persistent key handle and pinned public key. Verifies the cryptographic binding of the relative path, octal mode, and recipient digests.
+.TP
+.B Metadata Inspection (\-I, \-\-inspect)
+Inspects envelope headers offline without requiring TPM access or root privileges. Displays the envelope format version, payload sizes, recipient count, and recipient public key fingerprints.
+.TP
+.B Key Provisioning (\-\-setup)
+Creates or verifies a persistent ECC NIST P-256 decryption key in the hardware TPM NVRAM and atomically exports its PEM public key. If an identical key already exists at the handle, it safely exports the public key; if an incompatible object occupies the handle, it refuses to overwrite it.
+.SH OPTIONS
+.SS Decryption Options
+.TP
+.BI \-c ", " \-\-handle " handle"
+Persistent TPM 2.0 key handle in hexadecimal (range \fB0x81000000\fR through \fB0x81FFFFFF\fR).
+.TP
+.BI \-p ", " \-\-path " rel_path"
+Relative path authenticated in the envelope. Must match the path used during encryption.
+.TP
+.BI \-m ", " \-\-mode " octal_mode"
+POSIX file permissions in octal (e.g., \fB0600\fR, \fB0400\fR). Must match the mode authenticated during encryption.
+.TP
+.BI \-k ", " \-\-pubkey " path"
+Path to the pinned ECC NIST P-256 public key (PEM or TSS2 TPM2B_PUBLIC format).
+.SS General Options
+.TP
+.BI \-T ", " \-\-tcti " tcti"
+TPM Command Transmission Interface configuration string. Defaults to \fBdevice:/dev/tpmrm0\fR.
+.TP
+.BI \-i ", " \-\-input " path"
+Input encrypted envelope file (defaults to standard input).
+.TP
+.BI \-o ", " \-\-output " path"
+Output destination file (defaults to standard output). Required in \fB\-\-setup\fR mode.
+.TP
+.BR \-I ", " \-\-inspect
+Run in offline metadata inspection mode.
+.TP
+.BR \-\-setup
+Run in automated TPM key provisioning mode.
+.TP
+.BR \-V ", " \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Print usage summary and exit.
+.SH EXAMPLES
+Provision a persistent TPM key and export public key:
+.PP
+.nf
+.RS
+sudo cred-decrypt --setup -o /etc/cred-fuse/tpm_pubkey.pem
+.RE
+.fi
+.PP
+Inspect an envelope without TPM access:
+.PP
+.nf
+.RS
+cred-decrypt -I -i secret.enc
+.RE
+.fi
+.PP
+Decrypt a credential directly to standard output:
+.PP
+.nf
+.RS
+cred-decrypt -c 0x81010002 -p api/token -m 0400 \\
+    -k /etc/cred-fuse/tpm_pubkey.pem -i secret.enc
+.RE
+.fi
+.SH SEE ALSO
+.BR cred-encrypt (1),
+.BR mount.cred-fuse (8)

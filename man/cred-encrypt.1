@@ -1,0 +1,77 @@
+.TH CRED-ENCRYPT 1 "December 2026" "cred-fuse 3.0" "User Commands"
+.SH NAME
+cred-encrypt \- encrypt credentials into CRED_ENV v3 hybrid envelopes
+.SH SYNOPSIS
+.B cred-encrypt
+.BI \-k " pubkey"
+[\c
+.BI \-k " pubkey2"
+\&...]
+.BI \-p " rel_path"
+.BI \-m " octal_mode"
+[\c
+.BR \-s ]
+[\c
+.BI \-i " in_file" ]
+[\c
+.BI \-o " out_file" ]
+.br
+.B cred-encrypt
+.BR \-V " | " \-\-version
+.br
+.B cred-encrypt
+.BR \-h " | " \-\-help
+.SH DESCRIPTION
+.B cred-encrypt
+encrypts a plaintext credential into an authenticated CRED_ENV v3 hybrid envelope. The resulting envelope can be stored in the backing directory of \fBmount.cred-fuse\fR(8) or decrypted using \fBcred-decrypt\fR(1).
+.PP
+Each envelope supports multi-recipient encryption for up to 256 recipient public keys. For each recipient, \fBcred-encrypt\fR performs an ECC NIST P-256 ECDH key exchange using an ephemeral key pair, computes HKDF-SHA256 key derivation, and wraps the payload key using AES-256 Key Wrap (RFC 3394). The plaintext payload is encrypted with AES-256-GCM using authenticated additional data (AAD) binding the file's relative path, octal permissions, and recipient digests.
+.PP
+When writing to a file via \fB\-o\fR, \fBcred-encrypt\fR writes to a hidden temporary file and atomically renames it into place using \fBrename\fR(2), ensuring partial writes never occur.
+.SH REQUIRED OPTIONS
+.TP
+.BI \-k ", " \-\-pubkey " path"
+Path to an ECC NIST P-256 public key file in PEM or TSS2 TPM2B_PUBLIC format. May be specified multiple times (up to 256) to grant decryption privileges to multiple hosts.
+.TP
+.BI \-p ", " \-\-path " rel_path"
+Relative path where the credential file will appear within the mounted FUSE directory tree (e.g., \fIdatabase/password\fR). Cryptographically bound into envelope AAD.
+.TP
+.BI \-m ", " \-\-mode " octal_mode"
+Target POSIX DAC permissions mode in octal notation (e.g., \fB0600\fR, \fB0400\fR). Cryptographically bound into envelope AAD and enforced by FUSE DAC checks.
+.SH OPTIONAL OPTIONS
+.TP
+.BR \-s ", " \-\-set-mode
+Set the on-disk file permissions of the output file to match the authenticated \fB\-m\fR mode. By default, output files are created with restrictive \fB0600\fR permissions.
+.TP
+.BI \-i ", " \-\-input " path"
+Read plaintext from \fIpath\fR instead of standard input. Plaintext memory is page-locked and zeroized after encryption.
+.TP
+.BI \-o ", " \-\-output " path"
+Write encrypted envelope to \fIpath\fR instead of standard output. If \fIpath\fR already exists, \fBcred-encrypt\fR refuses to overwrite it.
+.TP
+.BR \-V ", " \-\-version
+Print version information and exit.
+.TP
+.BR \-h ", " \-\-help
+Print usage summary and exit.
+.SH EXAMPLES
+Encrypt a credential for a single host:
+.PP
+.nf
+.RS
+cred-encrypt -k /etc/cred-fuse/tpm_pubkey.pem \\
+    -p api/secret.key -m 0400 -i secret.txt -o /var/lib/cred-fuse/store/api/secret.key
+.RE
+.fi
+.PP
+Encrypt a shared secret for multiple recipient servers:
+.PP
+.nf
+.RS
+cred-encrypt -k node1_pub.pem -k node2_pub.pem \\
+    -p cluster/token -m 0600 -i token.txt -o /shared/store/cluster/token
+.RE
+.fi
+.SH SEE ALSO
+.BR cred-decrypt (1),
+.BR mount.cred-fuse (8)

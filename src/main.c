@@ -56,6 +56,12 @@
 #include "inode.h"
 #include "backing_store.h"
 #include "cred_session.h"
+#include "sandbox.h"
+#include "path_safety.h"
+
+#ifndef CRED_FUSE_VERSION
+#error "CRED_FUSE_VERSION must be defined"
+#endif
 
 #define MAX_ALLOWED_FILE_SIZE 65536
 #define MAX_ALLOWED_OPEN_FILES 65536
@@ -68,11 +74,38 @@ enum {
     KEY_RO,
     KEY_DEFAULT_PERMISSIONS,
     KEY_FORBIDDEN_MOUNT_OPT,
+    KEY_ALLOWED_MOUNT_OPT,
+    KEY_VERSION,
+    KEY_HELP,
 };
 
 static int is_ro = 0;
 static int has_default_permissions = 0;
+static int nonopt_count = 0;
 int mlockall_active = 0;
+
+static void print_usage(const char *prog) {
+    printf("Usage: %s <source_dir> <mountpoint> -o tpm_handle=<hex>,tpm_pubkey=<path> [options]\n\n"
+           "Mounts a read-only FUSE filesystem exposing decrypted TPM-bound credentials.\n\n"
+           "Required arguments:\n"
+           "  <source_dir>                 Encrypted backing store directory (owned by root, mode <= 0755)\n"
+           "  <mountpoint>                 Target mount point\n"
+           "  -o tpm_handle=<hex>          Persistent TPM 2.0 key handle (e.g. 0x81010002)\n"
+           "  -o tpm_pubkey=<path>         Path to pinned ECC NIST P-256 public key (PEM or TSS2 TPM2B_PUBLIC)\n\n"
+           "Required mount options:\n"
+           "  -o ro                        Read-only filesystem mount\n"
+           "  -o default_permissions       Enforce kernel DAC permissions authenticated in envelopes\n\n"
+           "Optional mount options:\n"
+           "  -o tcti=<spec>               TCTI config string (default: device:/dev/tpmrm0)\n"
+           "  -o max_open_files=<N>        Max open credential files per UID (default: 1024, ceiling: 65536)\n"
+           "  -o max_file_size=<bytes>     Max credential plaintext size in bytes (default/max: 65536)\n"
+           "  -o max_threads=<N>           Max concurrent worker threads (default: 5, ceiling: 10)\n"
+           "  -o allow_other               Allow non-root users (system daemons) to access credentials\n\n"
+           "Standard options:\n"
+           "  -h, --help                   Display this help message and exit\n"
+           "  -V, --version                Display version information and exit\n",
+           prog);
+}
 
 #define CRED_OPT(t, p) { t, offsetof(struct cred_fuse_opts, p), 1 }
 static const struct fuse_opt cred_opts[] = {
@@ -84,13 +117,31 @@ static const struct fuse_opt cred_opts[] = {
     { "max_threads=%d", offsetof(struct cred_fuse_opts, max_threads), 0 },
     FUSE_OPT_KEY("ro", KEY_RO),
     FUSE_OPT_KEY("default_permissions", KEY_DEFAULT_PERMISSIONS),
+    FUSE_OPT_KEY("allow_other", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("nosuid", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("nodev", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("noexec", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("clone_fd", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("fsname=%s", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("subtype=%s", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("-f", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("--foreground", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("-s", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("--singlethread", KEY_ALLOWED_MOUNT_OPT),
     FUSE_OPT_KEY("rw", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("suid", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("dev", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("exec", KEY_FORBIDDEN_MOUNT_OPT),
+    FUSE_OPT_KEY("-V", KEY_VERSION),
+    FUSE_OPT_KEY("--version", KEY_VERSION),
+    FUSE_OPT_KEY("-h", KEY_HELP),
+    FUSE_OPT_KEY("--help", KEY_HELP),
 #ifndef CRED_FUSE_INSECURE_TEST_BUILD
     FUSE_OPT_KEY("-d", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("debug", KEY_FORBIDDEN_MOUNT_OPT),
+#else
+    FUSE_OPT_KEY("-d", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("debug", KEY_ALLOWED_MOUNT_OPT),
 #endif
     FUSE_OPT_END
 };
@@ -104,6 +155,16 @@ static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outa
         return -1;
     }
 
+    if (key == KEY_VERSION) {
+        printf("mount.cred-fuse %s\n", CRED_FUSE_VERSION);
+        exit(0);
+    }
+
+    if (key == KEY_HELP) {
+        print_usage("mount.cred-fuse");
+        exit(0);
+    }
+
     if (key == KEY_RO) {
         is_ro = 1;
         return 1; /* Keep 'ro' for FUSE mount logic */
@@ -114,11 +175,29 @@ static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outa
         return 1; /* Keep 'default_permissions' for FUSE mount logic */
     }
 
-    if (key == FUSE_OPT_KEY_NONOPT && global_opts.source_dir == NULL) {
-        global_opts.source_dir = strdup(arg);
-        return 0; /* Consume the first non-option argument as source_dir */
+    if (key == KEY_ALLOWED_MOUNT_OPT) {
+        return 1; /* Keep allowed options for libfuse */
     }
-    return 1; /* Keep other arguments (like the mountpoint) */
+
+    if (key == FUSE_OPT_KEY_NONOPT) {
+        nonopt_count++;
+        if (nonopt_count == 1 && global_opts.source_dir == NULL) {
+            global_opts.source_dir = strdup(arg);
+            return 0; /* Consume the first non-option argument as source_dir */
+        }
+        if (nonopt_count == 2) {
+            return 1; /* Keep the second non-option argument as mountpoint */
+        }
+        fprintf(stderr, "Error: Unexpected positional argument '%s'.\n", arg);
+        return -1;
+    }
+
+    if (key == FUSE_OPT_KEY_OPT) {
+        fprintf(stderr, "Error: Unknown or unsupported mount option '%s'.\n", arg);
+        return -1;
+    }
+
+    return 1;
 }
 
 static inline int is_allowed_caller(fuse_req_t req) {
@@ -133,7 +212,7 @@ static inline int is_allowed_caller(fuse_req_t req) {
 }
 
 static void reply_err_and_audit(fuse_req_t req, int err, const char *op, fuse_ino_t ino, const char *filename) {
-    if ((err == EACCES || err == EPERM) && audit_is_active()) {
+    if (err != 0 && err != ENOENT) {
         const struct fuse_ctx *ctx = fuse_req_ctx(req);
         char *path = NULL;
 
@@ -264,7 +343,17 @@ static void cred_ll_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
 /* 4. READ: Secure low-level zero-copy data reply directly from our mlocked buffer */
 static void cred_ll_read(fuse_req_t req, fuse_ino_t ino __attribute__((unused)),
 			 size_t size, off_t off, struct fuse_file_info *fi) {
+    if (!is_allowed_caller(req)) {
+        fuse_reply_err(req, EACCES);
+        return;
+    }
+
     cred_session_t session = cred_session_from_fh(fi->fh);
+    if (!session) {
+        reply_err_and_audit(req, EBADF, "read", ino, NULL);
+        return;
+    }
+
     const void *data = NULL;
     size_t len = 0;
 
@@ -587,6 +676,17 @@ int main(int argc, char *argv[]) {
 
     memset(&opts, 0, sizeof(opts));
 
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-V") == 0 || strcmp(argv[i], "--version") == 0) {
+            printf("mount.cred-fuse %s\n", CRED_FUSE_VERSION);
+            return 0;
+        }
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        }
+    }
+
 #ifndef CRED_FUSE_ENABLE_SWTPM
     if (geteuid() != 0) {
         fprintf(stderr, "Error: mount.cred-fuse must be run as root.\n");
@@ -620,35 +720,26 @@ int main(int argc, char *argv[]) {
     }
 
     if (!global_opts.source_dir || !global_opts.tpm_handle_str || !global_opts.tpm_pubkey) {
-        fprintf(stderr, "Usage: %s <source_dir> <mountpoint> -o tpm_handle=<hex>,tpm_pubkey=<path> [options]\n", argv[0]);
-        fprintf(stderr, "Missing required arguments:\n"
-                        "  <source_dir>\n  -o tpm_handle=<hex>\n  -o tpm_pubkey=<path>\n");
+        fprintf(stderr, "Error: Missing required arguments:\n"
+                        "  <source_dir>\n  -o tpm_handle=<hex>\n  -o tpm_pubkey=<path>\n\n");
+        print_usage(argv[0]);
         ret = 1;
         goto err_early;
     }
 
-    char *abs_source_dir = realpath(global_opts.source_dir, NULL);
-    if (!abs_source_dir) {
-        perror("Failed to resolve absolute path of source_dir");
-        ret = 1;
-        goto err_early;
-    }
-    if (strcmp(abs_source_dir, "/") == 0) {
-        fprintf(stderr, "Error: Root directory '/' is not allowed as source_dir.\n");
-        free(abs_source_dir);
-        ret = 1;
-        goto err_early;
-    }
-    free(global_opts.source_dir);
-    global_opts.source_dir = abs_source_dir;
-    global_opts.source_dir_len = strlen(abs_source_dir);
-
-    global_opts.source_dir_fd = open(global_opts.source_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    global_opts.source_dir_fd = open_no_symlinks(global_opts.source_dir,
+                                                 O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (global_opts.source_dir_fd < 0) {
-        perror("Failed to open source_dir");
+        if (errno == ELOOP) {
+            fprintf(stderr, "Error: source_dir '%s' must not contain any symbolic links.\n",
+                    global_opts.source_dir);
+        } else {
+            perror("Failed to open source_dir");
+        }
         ret = 1;
         goto err_early;
     }
+
     struct stat sd_st;
     if (fstat(global_opts.source_dir_fd, &sd_st) != 0) {
         perror("Failed to stat source_dir");
@@ -670,6 +761,22 @@ int main(int argc, char *argv[]) {
         ret = 1;
         goto err_early;
     }
+
+    char *abs_source_dir = fd_to_canonical_path(global_opts.source_dir_fd);
+    if (!abs_source_dir) {
+        perror("Failed to resolve canonical path of source_dir");
+        ret = 1;
+        goto err_early;
+    }
+    if (strcmp(abs_source_dir, "/") == 0) {
+        fprintf(stderr, "Error: Root directory '/' is not allowed as source_dir.\n");
+        free(abs_source_dir);
+        ret = 1;
+        goto err_early;
+    }
+    free(global_opts.source_dir);
+    global_opts.source_dir = abs_source_dir;
+    global_opts.source_dir_len = strlen(abs_source_dir);
 
     if (!is_ro) {
         fprintf(stderr, "Error: Must be mounted with the 'ro' (read-only) option.\n");
@@ -877,11 +984,17 @@ int main(int argc, char *argv[]) {
         }
 
         /* Initialize dedicated audit connection in supervisor for kernel rule management */
+        int audit_rules_installed = 0;
         init_audit_system();
         if (audit_is_active()) {
-            if (manage_audit_rules(global_opts.source_dir, worker_pid, 1) != 0) {
-                syslog(LOG_WARNING, "Warning: Failed to install kernel audit rules for %s", global_opts.source_dir);
+            if (manage_audit_rules(global_opts.source_dir, worker_pid, 1) == 0) {
+                audit_rules_installed = 1;
+            } else {
+                syslog(LOG_WARNING, "Warning: Failed to install kernel audit watch rules for %s (%s); relying on daemon syslog",
+                       global_opts.source_dir, strerror(errno));
             }
+        } else {
+            syslog(LOG_NOTICE, "Kernel audit subsystem unavailable; store file watches not installed, relying on daemon syslog");
         }
 
         int status = 0;
@@ -893,7 +1006,9 @@ int main(int argc, char *argv[]) {
         }
 
         if (audit_is_active()) {
-            manage_audit_rules(global_opts.source_dir, worker_pid, 0);
+            if (audit_rules_installed) {
+                manage_audit_rules(global_opts.source_dir, worker_pid, 0);
+            }
             shutdown_audit_system();
         }
 
@@ -971,6 +1086,15 @@ int main(int argc, char *argv[]) {
 
     if (drop_privileges() != 0) {
         syslog(LOG_ERR, "Worker failed to drop privileges, terminating.");
+        cleanup_inodes();
+        tpm_cleanup();
+        shutdown_audit_system();
+        closelog();
+        _exit(1);
+    }
+
+    if (sandbox_worker_apply() != 0) {
+        syslog(LOG_ERR, "Worker failed to apply security sandbox, terminating.");
         cleanup_inodes();
         tpm_cleanup();
         shutdown_audit_system();

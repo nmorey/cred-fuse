@@ -19,8 +19,9 @@ We deliberately maintain strict per-UID session quota isolation and reject a sha
    - The theoretical worst-case scenario (every system UID actively opening their maximum file quota simultaneously) requires either an unrealistic number of independent system services all concurrently running and misbehaving, or host-wide compromise across hundreds of distinct system accounts.
    - If hundreds of system daemons are simultaneously compromised or malfunctioning to the extent of opening thousands of credentials concurrently, the entire host is catastrophically compromised. In such a scenario, kernel OOM or process termination is an expected failure mode, not a vulnerability introduced by the filesystem.
 
-3. **Non-System User Confinement**:
-   - Interactive and unprivileged users (UID >= 1000) share a single slot (slot 1000). They cannot consume more than `session_max_open_files` in total, preventing unprivileged users from driving up locked memory usage.
+3. **Non-System User Confinement and Entrypoint Lockout**:
+   - In production builds, interactive and unprivileged users (UID >= 1000) are blocked at the FUSE entrypoint (`is_allowed_caller()`), denying all path resolution, metadata queries, and reads with `EACCES`.
+   - In the session manager, UIDs >= 1000 map to a single shared slot (`slot 1000`) limited to `session_max_open_files`, providing an internal defense-in-depth quota boundary in test builds (`CRED_FUSE_INSECURE_TEST_BUILD`) or if unprivileged access were ever explicitly relaxed.
 
 ## Consequences
 

@@ -35,6 +35,7 @@ BuildRequires:  pkgconfig(tss2-mu)
 BuildRequires:  pkgconfig(tss2-rc)
 BuildRequires:  pkgconfig(tss2-tctildr)
 BuildRequires:  audit-devel
+BuildRequires:  pkgconfig(libseccomp)
 Requires:       fuse3
 Requires:       libtss2-tcti-device0
 # Selftests requirements
@@ -77,5 +78,8 @@ ctest --output-on-failure .
 %{_bindir}/cred-encrypt
 %{_bindir}/cred-decrypt
 %{_sysusersdir}/cred-fuse.conf
+%{_mandir}/man8/mount.cred-fuse.8*
+%{_mandir}/man1/cred-encrypt.1*
+%{_mandir}/man1/cred-decrypt.1*
 
 %changelog

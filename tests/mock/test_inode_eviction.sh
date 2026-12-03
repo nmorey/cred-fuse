@@ -13,7 +13,7 @@ rm -rf "${WORKDIR}/source"/*
 
 # Create many test vector
 echo -n "valid-secret" > "${WORKDIR}/valid.txt"
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
 rm -f "${WORKDIR}/valid.txt"
 
 mkdir -p "${WORKDIR}/source/many"

@@ -16,7 +16,7 @@ start_fuse "${FUSE_EXE}"
 
 echo "Testing dynamically added file..."
 echo -n "late-secret" > "${WORKDIR}/late.txt"
-rsa_encrypt_cred "${WORKDIR}/late.txt" "${WORKDIR}/source/late.enc" 0644
+encrypt_cred "${WORKDIR}/late.txt" "${WORKDIR}/source/late.enc" 0644
 rm -f "${WORKDIR}/late.txt"
 
 if [ "$(cat "${WORKDIR}/credentials/late.enc")" != "late-secret" ]; then

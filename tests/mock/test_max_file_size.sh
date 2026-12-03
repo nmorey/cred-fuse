@@ -13,11 +13,11 @@ rm -rf "${WORKDIR}/source"/*
 
 # Create 12-byte and 200-byte test vectors
 echo -n "valid-secret" > "${WORKDIR}/small.txt"
-rsa_encrypt_cred "${WORKDIR}/small.txt" "${WORKDIR}/source/small.enc" 0644
+encrypt_cred "${WORKDIR}/small.txt" "${WORKDIR}/source/small.enc" 0644
 rm -f "${WORKDIR}/small.txt"
 
 head -c 200 /dev/urandom | base64 | head -c 200 > "${WORKDIR}/too_big.txt"
-rsa_encrypt_cred "${WORKDIR}/too_big.txt" "${WORKDIR}/source/too_big.enc" 0644
+encrypt_cred "${WORKDIR}/too_big.txt" "${WORKDIR}/source/too_big.enc" 0644
 rm -f "${WORKDIR}/too_big.txt"
 
 # Start FUSE mount with custom max_file_size=100 (plaintext limit)

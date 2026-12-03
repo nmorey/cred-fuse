@@ -35,11 +35,11 @@ Built with `-DCRED_FUSE_INSECURE_TEST_BUILD=ON`, which relaxes root and DAC chec
 ```bash
 # Debian / Ubuntu
 sudo apt-get install cmake build-essential pkg-config libfuse3-dev libssl-dev \
-                     libtss2-dev libaudit-dev tpm2-tools swtpm valgrind attr
+                     libtss2-dev libaudit-dev libseccomp-dev tpm2-tools swtpm valgrind attr
 
 # openSUSE / SLES
 sudo zypper in cmake gcc pkg-config fuse3-devel libopenssl-devel \
-               tpm2-0-tss-devel audit-devel tpm2.0-tools swtpm attr
+               tpm2-0-tss-devel audit-devel libseccomp-devel tpm2.0-tools swtpm attr
 ```
 
 ### Build and Run

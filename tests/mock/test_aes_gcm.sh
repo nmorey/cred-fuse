@@ -14,12 +14,12 @@ rm -rf "${WORKDIR}/source"/*
 CRED_ENCRYPT="${BINARY_DIR}/cred-encrypt"
 CRED_DECRYPT="${BINARY_DIR}/cred-decrypt"
 
-# 1. Create standard and large CRED_ENV v1 test vectors using cred-encrypt
+# 1. Create standard and large CRED_ENV v3 test vectors using cred-encrypt
 echo -n "aes-gcm-secret-value" > "${WORKDIR}/plain_small.txt"
-rsa_encrypt_cred "${WORKDIR}/plain_small.txt" "${WORKDIR}/source/gcm_test.enc" 0644
+encrypt_cred "${WORKDIR}/plain_small.txt" "${WORKDIR}/source/gcm_test.enc" 0644
 
 head -c 4096 /dev/urandom | base64 | head -c 4096 > "${WORKDIR}/plain_large.txt"
-rsa_encrypt_cred "${WORKDIR}/plain_large.txt" "${WORKDIR}/source/gcm_large.enc" 0600
+encrypt_cred "${WORKDIR}/plain_large.txt" "${WORKDIR}/source/gcm_large.enc" 0600
 
 echo "Testing cred-decrypt CLI round-trip (small and large payloads)..."
 DECRYPTED_SMALL=$("${CRED_DECRYPT}" -c 0x81010002 -p "gcm_test.enc" -m 0644 -k "${WORKDIR}/tpm_pub.pem" -T "$TCTI_ARG" -i "${WORKDIR}/source/gcm_test.enc")
@@ -73,6 +73,17 @@ if [ "$SET_MODE" != "400" ]; then
 fi
 rm -f "${WORKDIR}/source/set_mode.enc" "${WORKDIR}/plain_sec02.txt"
 echo "TEST: cred-encrypt --set-mode: Success"
+
+echo "Testing cred-encrypt rejection of writable modes..."
+if "${CRED_ENCRYPT}" -k "${WORKDIR}/tpm_pub.pem" -p "bad_mode.enc" -m 0666 -s -i "${WORKDIR}/plain_sec01.txt" -o "${WORKDIR}/source/bad_mode.enc" >/dev/null 2>&1; then
+    echo "ERROR: cred-encrypt accepted world-writable mode 0666"
+    exit 1
+fi
+if "${CRED_ENCRYPT}" -k "${WORKDIR}/tpm_pub.pem" -p "bad_mode.enc" -m 0664 -s -i "${WORKDIR}/plain_sec01.txt" -o "${WORKDIR}/source/bad_mode.enc" >/dev/null 2>&1; then
+    echo "ERROR: cred-encrypt accepted group-writable mode 0664"
+    exit 1
+fi
+echo "TEST: cred-encrypt rejection of writable modes: Success"
 
 # 2. Create tampered and swapped envelopes
 python3 -c "

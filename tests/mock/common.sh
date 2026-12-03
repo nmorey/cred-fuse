@@ -26,7 +26,7 @@ load_context() {
     fi
 }
 
-rsa_encrypt_cred() {
+encrypt_cred() {
     local src="$1"
     local dst="$2"
     local mode="${3:-0644}"

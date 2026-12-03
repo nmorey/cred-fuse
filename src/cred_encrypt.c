@@ -29,6 +29,10 @@
 #include "pubkey.h"
 #include "envelope.h"
 
+#ifndef CRED_FUSE_VERSION
+#error "CRED_FUSE_VERSION must be defined"
+#endif
+
 struct cred_fuse_opts global_opts = {0};
 int mlockall_active = 0;
 
@@ -49,6 +53,7 @@ static void print_usage(const char *prog) {
             "  -s, --set-mode          Apply the specified octal mode directly to the output file on disk\n"
             "  -i, --input <path>      Input plaintext file (default: stdin)\n"
             "  -o, --output <path>     Output encrypted file (default: stdout)\n"
+            "  -V, --version           Display version information and exit\n"
             "  -h, --help              Show this help message\n",
             prog);
 }
@@ -129,13 +134,17 @@ int main(int argc, char *argv[]) {
         {"set-mode", no_argument,       NULL, 's'},
         {"input",    required_argument, NULL, 'i'},
         {"output",   required_argument, NULL, 'o'},
+        {"version",  no_argument,       NULL, 'V'},
         {"help",     no_argument,       NULL, 'h'},
         {NULL, 0, NULL, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "k:p:m:si:o:h", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "k:p:m:si:o:Vh", long_opts, NULL)) != -1) {
         switch (opt) {
+            case 'V':
+                printf("cred-encrypt %s\n", CRED_FUSE_VERSION);
+                return 0;
             case 'k':
                 if (num_pubkeys >= CRED_ENV_MAX_RECIPIENTS) {
                     fprintf(stderr, "Error: Too many public keys (maximum is %d).\n", CRED_ENV_MAX_RECIPIENTS);
@@ -170,6 +179,11 @@ int main(int argc, char *argv[]) {
     mode_t mode = 0;
     if (parse_octal_mode(mode_str, &mode) < 0) {
         fprintf(stderr, "Error: Invalid octal mode '%s' (expected octal value between 0000 and 07777).\n", mode_str);
+        return 1;
+    }
+
+    if ((mode & (S_IWGRP | S_IWOTH)) != 0) {
+        fprintf(stderr, "Error: Mode 0%o is insecure: group- and world-writable modes are forbidden.\n", (unsigned int)mode);
         return 1;
     }
 

@@ -22,12 +22,14 @@ Mon Nov 30 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
       signals around fork until handlers are installed
     - Explicitly call tpm_cleanup() on all worker exit paths before _exit()
     - Sanitize process environment at startup via clearenv() across
-      mount.cred-fuse, cred-decrypt, and cred-encrypt
+      mount.cred-fuse, cred-decrypt, and cred-encrypt, zeroizing environment
+      strings in memory
   - TPM Subsystem & TCTI Hardening:
     - Drop support for the tabrmd TCTI backend in favor of the in-kernel TPM
       resource manager (device:/dev/tpmrm*) and remove the foreground
       self-re-exec workaround
     - Replace tpm2.0-abrmd package requirement with libtss2-tcti-device0
+    - Remove unused TPM owner-auth option and environment variable handling
     - Configure explicit 5-second timeout on ESYS contexts via
       Esys_SetTimeout to prevent indefinite blocking
     - Map timeout and transient TSS2 return codes to ETIMEDOUT and EAGAIN
@@ -36,14 +38,27 @@ Mon Nov 30 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
     - Require exactly one NIST P-256 public key in PEM public key files,
       rejecting multi-key bundles
   - CLI Tools Enhancement:
+    - Add automated --setup mode to cred-decrypt for TPM key provisioning
+      and public key export
     - Add offline -I/--inspect mode to cred-decrypt to inspect envelope
       headers, payload sizes, and recipient key IDs without TPM access
     - Make public key pinning (-k/--pubkey) mandatory in cred-decrypt
+    - Silence libtss2 internal stderr diagnostics during CLI execution
   - Filesystem & Option Hardening:
+    - Fail closed on unrecorded backing inode identity during path lookup
+    - Enforce per-UID session quotas to protect locked memory against DoS
+    - Deepen backing store and session modules with encapsulated lifecycles
+    - Map envelope and crypto decryption errors to EBADMSG
+    - Rate-limit security authorization failure audit log events
+    - Add max_threads option to bound concurrent TPM worker threads
     - Enforce maximum upper bound ceiling (65536) on max_open_files
     - Add O_NOCTTY to openat2 open_how flags
     - Provide an example hardened systemd mount unit (examples/credentials.mount)
-  - Build & Testing Hardening:
+  - Build, Testing & Documentation Hardening:
+    - Restructure test harness into unit/mock and modular E2E test suites
+    - Add live host adapter with NVRAM persistent handle occupancy guards
+    - Add GitHub Actions CI for openSUSE RPM packaging and mounted FS tests
+    - Add comprehensive system architecture, testing guides, and threat models
     - Decouple insecure swtpm test macros from generic BUILD_TESTING into
       CRED_FUSE_INSECURE_TEST_BUILD
     - Add compiler warnings and runtime syslog/stderr security banners when

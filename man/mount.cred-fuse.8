@@ -1,0 +1,85 @@
+.TH MOUNT.CRED-FUSE 8 "December 2026" "cred-fuse 3.0" "System Administration Commands"
+.SH NAME
+mount.cred-fuse \- FUSE filesystem driver for TPM 2.0-encrypted credentials
+.SH SYNOPSIS
+.B mount.cred-fuse
+\fIsource_dir\fR \fImountpoint\fR
+.B \-o
+\fBtpm_handle=\fIhex\fR\fB,tpm_pubkey=\fIpath\fR[\fB,\fIoptions\fR]
+.br
+.B mount \-t cred-fuse
+\fIsource_dir\fR \fImountpoint\fR
+.B \-o
+\fBtpm_handle=\fIhex\fR\fB,tpm_pubkey=\fIpath\fR[\fB,\fIoptions\fR]
+.SH DESCRIPTION
+.B mount.cred-fuse
+is a security-hardened, read-only FUSE filesystem driver that presents decrypted credentials on demand from an encrypted backing store (\fIsource_dir\fR). Credentials stored on disk are encrypted using the CRED_ENV v3 hybrid encryption format (ECC NIST P-256 ECDH_ZGen + HKDF-SHA256 + AES-256-KW + AES-256-GCM).
+.PP
+Decrypted plaintext material resides strictly in page-locked, non-dumpable memory (\fImlock\fR), is never cached in the kernel page cache (FUSE direct I/O enforced), and is explicitly zeroized with \fBOPENSSL_cleanse\fR(3) immediately upon release.
+.PP
+Access to the filesystem is restricted strictly to root and system daemons (UID < 1000). The daemon runs with privilege separation: a supervisor process drops capabilities, locks securebits, and monitors an unprivileged worker process running as the \fBcred-fuse\fR system user.
+.SH REQUIRED ARGUMENTS
+.TP
+.I source_dir
+Encrypted backing store directory. Must be an absolute or relative path owned by root and not writable by group or others (mode <= 0755). Root directory (\fI/\fR) is forbidden.
+.TP
+.I mountpoint
+Target directory where the decrypted credentials will be mounted.
+.SH REQUIRED OPTIONS
+.TP
+.BI tpm_handle= hex
+Persistent TPM 2.0 key handle in hexadecimal format (e.g., \fB0x81010002\fR). The handle must reside in the persistent range \fB0x81000000\fR through \fB0x81FFFFFF\fR.
+.TP
+.BI tpm_pubkey= path
+Path to the pinned ECC NIST P-256 public key file (PEM or TSS2 TPM2B_PUBLIC format). The public key must match the TPM key at \fBtpm_handle\fR; mismatched keys cause mount initialization to fail closed.
+.TP
+.B ro
+Enforces read-only filesystem access. Mounting without \fBro\fR is forbidden.
+.TP
+.B default_permissions
+Enforces kernel VFS DAC permission checks against the file mode authenticated in each envelope. Mounting without \fBdefault_permissions\fR is forbidden.
+.SH OPTIONAL MOUNT OPTIONS
+.TP
+.BI tcti= spec
+TPM Command Transmission Interface configuration string. Defaults to \fBdevice:/dev/tpmrm0\fR (the in-kernel TPM resource manager). Only \fBdevice:/dev/tpmrm*\fR paths are permitted in production builds.
+.TP
+.BI max_open_files= N
+Maximum number of concurrent open credential files permitted per caller UID. Default is \fB1024\fR; upper ceiling is \fB65536\fR.
+.TP
+.BI max_file_size= bytes
+Maximum allowed plaintext credential size in bytes. Default and maximum ceiling is \fB65536\fR bytes (64 KB).
+.TP
+.BI max_threads= N
+Maximum number of concurrent worker threads allocated by FUSE. Default is \fB5\fR; configuring values above \fB10\fR logs a syslog warning to prevent overwhelming hardware TPM sessions.
+.TP
+.B allow_other
+Permits non-root processes (system services with UID < 1000) to access the mountpoint. Required for multi-daemon deployments.
+.SH STANDARD OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Print command usage summary and exit.
+.TP
+.BR \-V ", " \-\-version
+Print version information and exit.
+.SH SECURITY CONSIDERATIONS
+.IP \(bu 2
+The backing directory (\fIsource_dir\fR) must be strictly controlled by administrative provisioning tools.
+.IP \(bu 2
+Filesystem integrity relies on authenticated metadata: file paths and POSIX DAC modes are cryptographically bound to the AAD in each envelope. Tampered files fail closed with \fBEBADMSG\fR and generate audit events via \fBlibaudit\fR.
+.IP \(bu 2
+To prevent cross-file swapping (TOCTOU attacks), inode device and number identities (\fIst_dev\fR, \fIst_ino\fR) are recorded on directory traversal and verified on open.
+.SH EXAMPLES
+Mount an encrypted directory:
+.PP
+.nf
+.RS
+mount.cred-fuse /var/lib/cred-fuse/store /credentials \\
+    -o ro,default_permissions,allow_other,\\
+tpm_handle=0x81010002,tpm_pubkey=/etc/cred-fuse/tpm_pubkey.pem
+.RE
+.fi
+.SH SEE ALSO
+.BR cred-encrypt (1),
+.BR cred-decrypt (1),
+.BR mount (8),
+.BR tpm2_createprimary (1)

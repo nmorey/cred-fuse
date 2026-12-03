@@ -23,6 +23,10 @@
 #include "pubkey.h"
 #include "envelope.h"
 
+#ifndef CRED_FUSE_VERSION
+#error "CRED_FUSE_VERSION must be defined"
+#endif
+
 struct cred_fuse_opts global_opts = {0};
 int mlockall_active = 0;
 
@@ -51,6 +55,7 @@ static void print_usage(const char *prog) {
             "Optional arguments:\n"
             "  -i, --input <path>      Input encrypted file (default: stdin)\n"
             "  -o, --output <path>     Output plaintext file (default: stdout)\n"
+            "  -V, --version           Display version information and exit\n"
             "  -h, --help              Show this help message\n",
             prog, prog, prog);
 }
@@ -149,12 +154,13 @@ int main(int argc, char *argv[]) {
         {"output",     required_argument, NULL, 'o'},
         {"inspect",    no_argument,       NULL, 'I'},
         {"setup",      no_argument,       NULL, 1000},
+        {"version",    no_argument,       NULL, 'V'},
         {"help",       no_argument,       NULL, 'h'},
         {NULL, 0, NULL, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "c:p:m:k:T:i:o:Ih", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "c:p:m:k:T:i:o:IVh", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'c': handle_str = optarg; break;
             case 'p': rel_path = optarg; break;
@@ -165,6 +171,9 @@ int main(int argc, char *argv[]) {
             case 'o': out_path = optarg; break;
             case 'I': do_inspect = 1; break;
             case 1000: do_setup = 1; break;
+            case 'V':
+                printf("cred-decrypt %s\n", CRED_FUSE_VERSION);
+                return 0;
             case 'h':
                 print_usage(argv[0]);
                 return 0;
@@ -233,37 +242,28 @@ int main(int argc, char *argv[]) {
             return 1;
         }
 
-        if (enc_len < CRED_ENV_V3_FIXED_HDR_SIZE) {
-            fprintf(stderr, "Error: File too small to be a valid CRED_ENV envelope (%zu bytes)\n", enc_len);
-            free(enc_buf);
-            return 1;
-        }
-
         const struct cred_env_hdr *hdr = (const struct cred_env_hdr *)enc_buf;
-        if (memcmp(hdr->common.magic, CRED_ENV_MAGIC, CRED_ENV_MAGIC_LEN) != 0) {
-            fprintf(stderr, "Error: Invalid magic (expected 'CRED_ENV')\n");
+        struct env_data ed = {0};
+        ssize_t pt_size = inspect_envelope_v3(hdr, enc_len, (off_t)enc_len, 0, &ed);
+        if (pt_size < 0) {
+            if (pt_size == -EPROTONOSUPPORT) {
+                uint64_t version = (enc_len >= 16) ? be64toh(hdr->common.version) : 0;
+                fprintf(stderr, "Error: Unsupported CRED_ENV version %" PRIu64 " (only version 3 is supported)\n", version);
+            } else if (enc_len < CRED_ENV_V3_FIXED_HDR_SIZE) {
+                fprintf(stderr, "Error: File too small to be a valid CRED_ENV envelope (%zu bytes)\n", enc_len);
+            } else if (memcmp(hdr->common.magic, CRED_ENV_MAGIC, CRED_ENV_MAGIC_LEN) != 0) {
+                fprintf(stderr, "Error: Invalid magic (expected 'CRED_ENV')\n");
+            } else {
+                fprintf(stderr, "Error: Invalid or corrupted CRED_ENV envelope\n");
+            }
             free(enc_buf);
             return 1;
         }
 
-        uint64_t version = be64toh(hdr->common.version);
-        if (version != CRED_ENV_VERSION_3) {
-            fprintf(stderr, "Error: Unsupported CRED_ENV version %" PRIu64 " (only version 3 is supported)\n", version);
-            free(enc_buf);
-            return 1;
-        }
-
-        uint16_t recipient_count = be16toh(hdr->v3.recipient_count);
-        uint32_t ciphertext_len = be32toh(hdr->v3.ciphertext_len);
-        size_t table_sz = (size_t)recipient_count * sizeof(struct cred_env_v3_recipient);
-        size_t total_header_sz = CRED_ENV_V3_FIXED_HDR_SIZE + table_sz;
-
-        if (enc_len < total_header_sz || enc_len != total_header_sz + ciphertext_len) {
-            fprintf(stderr, "Error: Envelope length mismatch (expected %zu bytes, got %zu)\n",
-                    total_header_sz + ciphertext_len, enc_len);
-            free(enc_buf);
-            return 1;
-        }
+        uint64_t version = ed.version;
+        uint16_t recipient_count = ed.v3.recipient_count;
+        uint32_t ciphertext_len = ed.v3.ciphertext_len;
+        const struct cred_env_v3_recipient *recips = ed.v3.recipients;
 
         uint8_t my_key_id[32];
         int has_my_key_id = 0;
@@ -284,9 +284,6 @@ int main(int argc, char *argv[]) {
         printf("Format: CRED_ENV v%" PRIu64 "\n", version);
         printf("Payload length: %" PRIu32 " bytes\n", ciphertext_len);
         printf("Recipients: %u\n", recipient_count);
-
-        const struct cred_env_v3_recipient *recips =
-            (const struct cred_env_v3_recipient *)(enc_buf + CRED_ENV_V3_FIXED_HDR_SIZE);
 
         int key_matched = 0;
         for (uint16_t i = 0; i < recipient_count; i++) {

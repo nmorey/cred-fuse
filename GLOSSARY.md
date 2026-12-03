@@ -33,9 +33,9 @@ Locked, non-dumpable in-memory buffers (`mlock`) holding sensitive cryptographic
 _Avoid_: Protected RAM, safe heap
 
 **TPM Adapter**:
-The hardware abstraction module responsible for TPM 2.0 communication, persistent handle verification, transport auth session parameter encryption, and hardware RSA-OAEP unwrapping.
+The hardware abstraction module responsible for TPM 2.0 communication, persistent handle verification, transport auth session parameter encryption, and hardware ECDH key exchange (`Esys_ECDH_ZGen`).
 _Avoid_: TPM driver, TPM manager, TPM service
 
 **Recipient Descriptor**:
-A fixed 288-byte entry in a multi-tenant envelope header (`struct cred_env_v3_recipient`) containing a 32-byte public key fingerprint and a 256-byte RSA-OAEP encrypted ephemeral secret.
+A fixed 136-byte entry in a multi-tenant envelope header (`struct cred_env_v3_recipient`) containing a 32-byte public key fingerprint, a 64-byte ephemeral ECC NIST P-256 public key, and a 40-byte AES-256-KW wrapped key encryption key.
 _Avoid_: Recipient stanza, key slot, member packet

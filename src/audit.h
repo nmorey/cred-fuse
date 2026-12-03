@@ -3,6 +3,7 @@
 
 #include <sys/types.h>
 #include <stdint.h>
+#include "audit_rules.h"
 
 /*
  * Lifecycle management for kernel audit netlink connection
@@ -10,11 +11,7 @@
 int init_audit_system(void);
 void shutdown_audit_system(void);
 int audit_is_active(void);
-
-/*
- * Kernel audit rule management for the encrypted source directory
- */
-int manage_audit_rules(const char *source_dir, pid_t daemon_pid, int add);
+int audit_get_fd(void);
 
 /*
  * Rate-limited audit event dispatchers

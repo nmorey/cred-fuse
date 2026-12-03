@@ -9,16 +9,208 @@
 #include <time.h>
 #include <syslog.h>
 #include <pthread.h>
-#include <poll.h>
 #include <limits.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <libaudit.h>
+#include <stdbool.h>
 
-#define CRED_FUSE_AUDIT_KEY "cred-fuse-bypass"
+#include <inttypes.h>
+
+#define FAILURE_WINDOW_SEC 5
+
+#ifndef MAX_SYSTEM_UID
+#define MAX_SYSTEM_UID 1000
+#endif
+
+enum audit_err_idx {
+    AUDIT_ERR_EACCES = 0,
+    AUDIT_ERR_EPERM,
+    AUDIT_ERR_EBADMSG,
+    AUDIT_ERR_ESTALE,
+    AUDIT_ERR_EKEYREJECTED,
+    AUDIT_ERR_ENFILE,
+    AUDIT_ERR_EPROTONOSUPPORT,
+    AUDIT_ERR_EIO,
+    AUDIT_ERR_OTHER,
+    AUDIT_ERR_COUNT
+};
+
+static inline int err_to_idx(int err) {
+    switch (err) {
+        case EACCES:          return AUDIT_ERR_EACCES;
+        case EPERM:           return AUDIT_ERR_EPERM;
+        case EBADMSG:         return AUDIT_ERR_EBADMSG;
+        case ESTALE:          return AUDIT_ERR_ESTALE;
+        case EKEYREJECTED:    return AUDIT_ERR_EKEYREJECTED;
+        case ENFILE:          return AUDIT_ERR_ENFILE;
+        case EPROTONOSUPPORT: return AUDIT_ERR_EPROTONOSUPPORT;
+        case EIO:             return AUDIT_ERR_EIO;
+        default:              return AUDIT_ERR_OTHER;
+    }
+}
+
+static inline int idx_to_err(int idx) {
+    switch (idx) {
+        case AUDIT_ERR_EACCES:          return EACCES;
+        case AUDIT_ERR_EPERM:           return EPERM;
+        case AUDIT_ERR_EBADMSG:         return EBADMSG;
+        case AUDIT_ERR_ESTALE:          return ESTALE;
+        case AUDIT_ERR_EKEYREJECTED:    return EKEYREJECTED;
+        case AUDIT_ERR_ENFILE:          return ENFILE;
+        case AUDIT_ERR_EPROTONOSUPPORT: return EPROTONOSUPPORT;
+        case AUDIT_ERR_EIO:             return EIO;
+        default:                        return EIO;
+    }
+}
+
+struct failure_bucket {
+    time_t window_start_sec;
+    int64_t suppressed_count; /* -1 indicates inactive */
+};
 
 static int audit_fd = -1;
 static pthread_mutex_t audit_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t audit_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t flush_thread;
+static int flush_thread_running = 0;
+
+static struct failure_bucket failure_buckets[MAX_SYSTEM_UID][AUDIT_ERR_COUNT] = {
+    [0 ... MAX_SYSTEM_UID - 1] = {
+        [0 ... AUDIT_ERR_COUNT - 1] = {
+            .window_start_sec = 0,
+            .suppressed_count = -1
+        }
+    }
+};
+static size_t active_bucket_count = 0;
+
+static double success_tokens = 50.0;
+static struct timespec success_last_time = {0, 0};
+static unsigned int success_dropped_count = 0;
+
+static inline int should_syslog_failure(int err, int fd) {
+    return (err == EBADMSG || err == ESTALE || err == EKEYREJECTED ||
+            err == ENFILE || err == EPROTONOSUPPORT || fd < 0);
+}
+
+static void emit_failure_summary_locked(uint32_t uid, int err, uint64_t count) {
+    if (count == 0) {
+        return;
+    }
+
+    char errno_str[256];
+    char *err_msg = strerror_r(err, errno_str, sizeof(errno_str));
+
+    char msg[1024];
+    int ret = snprintf(msg, sizeof(msg),
+                       "op=rate_limit uid=%u res=failed error=\"%s\" suppressed=%" PRIu64 " window=%ds",
+                       uid, err_msg ? err_msg : "unknown error", count, FAILURE_WINDOW_SEC);
+    if (ret >= (int)sizeof(msg)) {
+        syslog(LOG_WARNING, "emit_failure_summary: message truncated");
+    }
+
+    if (audit_fd >= 0) {
+        int rc = audit_log_user_message(audit_fd, AUDIT_TRUSTED_APP, msg, NULL, NULL, NULL, 0);
+        if (rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            syslog(LOG_WARNING, "emit_failure_summary: audit_log_user_message failed: %s", strerror(errno));
+        }
+    }
+
+    if (should_syslog_failure(err, audit_fd)) {
+        syslog(LOG_WARNING, "cred-fuse: UID %u had %" PRIu64 " repeated failures (%s) suppressed in %d-second window",
+               uid, count, err_msg ? err_msg : "unknown error", FAILURE_WINDOW_SEC);
+    }
+}
+
+/**
+ * Must be called with audit_lock held.
+ * Flushes an expired bucket summary if needed.
+ * Returns true if the bucket is active, false if inactive/idle.
+ */
+static bool bucket_flush_window(uint32_t uid, int idx, bool rearm) {
+    struct failure_bucket *b = &failure_buckets[uid][idx];
+    if (b->suppressed_count < 0) {
+        return false;
+    }
+
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+
+    if (now.tv_sec - b->window_start_sec >= FAILURE_WINDOW_SEC) {
+        if (b->suppressed_count > 0) {
+            emit_failure_summary_locked(uid, idx_to_err(idx), (uint64_t)b->suppressed_count);
+            b->window_start_sec = now.tv_sec;
+            b->suppressed_count = 0;
+        } else if (!rearm) {
+            /* Quiet window and not rearming: deactivate bucket */
+            b->suppressed_count = -1;
+            if (active_bucket_count > 0) {
+                active_bucket_count--;
+            }
+            return false;
+        } else {
+            b->window_start_sec = now.tv_sec;
+            b->suppressed_count = 0;
+        }
+    }
+
+    return true;
+}
+
+static void *failure_flush_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&audit_lock);
+    while (flush_thread_running) {
+        if (active_bucket_count == 0) {
+            pthread_cond_wait(&audit_cond, &audit_lock);
+            continue;
+        }
+
+        for (uint32_t u = 0; u < MAX_SYSTEM_UID && active_bucket_count > 0; u++) {
+            for (int i = 0; i < AUDIT_ERR_COUNT; i++) {
+                bucket_flush_window(u, i, false);
+            }
+        }
+
+        if (active_bucket_count > 0 && flush_thread_running) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += 1;
+            pthread_cond_timedwait(&audit_cond, &audit_lock, &ts);
+        }
+    }
+    pthread_mutex_unlock(&audit_lock);
+    return NULL;
+}
+
+static int audit_failure_should_log(uint32_t uid, int err) {
+    if (uid >= MAX_SYSTEM_UID) {
+        uid = MAX_SYSTEM_UID - 1;
+    }
+    int idx = err_to_idx(err);
+
+    pthread_mutex_lock(&audit_lock);
+
+    struct failure_bucket *b = &failure_buckets[uid][idx];
+
+    if (bucket_flush_window(uid, idx, true)) {
+        b->suppressed_count++;
+        pthread_mutex_unlock(&audit_lock);
+        return 0; /* Suppressed */
+    }
+
+    /* Inactive bucket: start new suppression window and log full message */
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    b->window_start_sec = now.tv_sec;
+    b->suppressed_count = 0;
+    active_bucket_count++;
+    pthread_cond_signal(&audit_cond);
+
+    pthread_mutex_unlock(&audit_lock);
+    return 1; /* Log message */
+}
 
 int init_audit_system(void) {
     pthread_mutex_lock(&audit_lock);
@@ -31,28 +223,55 @@ int init_audit_system(void) {
     if (audit_fd < 0) {
         syslog(LOG_WARNING, "Warning: Failed to open kernel audit netlink socket: %s (errno: %d)",
                strerror(errno), errno);
-        pthread_mutex_unlock(&audit_lock);
-        return -1;
+    } else {
+        struct timeval tv = {
+            .tv_sec = 0,
+            .tv_usec = 10000
+        };
+        if (setsockopt(audit_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) {
+            syslog(LOG_WARNING, "Warning: Failed to set SO_SNDTIMEO on audit socket: %s",
+                   strerror(errno));
+        }
     }
 
-    /*
-     * 10 ms send timeout to prevent blocking worker threads on Netlink queue congestion (SEC-04).
-     */
-    struct timeval tv = {
-        .tv_sec = 0,
-        .tv_usec = 10000
-    };
-    if (setsockopt(audit_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) {
-        syslog(LOG_WARNING, "Warning: Failed to set SO_SNDTIMEO on audit socket: %s",
-               strerror(errno));
+    if (!flush_thread_running) {
+        flush_thread_running = 1;
+        if (pthread_create(&flush_thread, NULL, failure_flush_worker, NULL) != 0) {
+            syslog(LOG_WARNING, "Warning: Failed to create audit flush thread: %s", strerror(errno));
+            flush_thread_running = 0;
+        }
     }
 
+    int ret = (audit_fd >= 0) ? 0 : -1;
     pthread_mutex_unlock(&audit_lock);
-    return 0;
+    return ret;
 }
 
 void shutdown_audit_system(void) {
     pthread_mutex_lock(&audit_lock);
+    if (flush_thread_running) {
+        flush_thread_running = 0;
+        pthread_cond_broadcast(&audit_cond);
+        pthread_mutex_unlock(&audit_lock);
+        pthread_join(flush_thread, NULL);
+        pthread_mutex_lock(&audit_lock);
+    }
+
+    if (active_bucket_count > 0) {
+        for (uint32_t u = 0; u < MAX_SYSTEM_UID; u++) {
+            for (int i = 0; i < AUDIT_ERR_COUNT; i++) {
+                struct failure_bucket *b = &failure_buckets[u][i];
+                if (b->suppressed_count >= 0) {
+                    if (b->suppressed_count > 0) {
+                        emit_failure_summary_locked(u, idx_to_err(i), (uint64_t)b->suppressed_count);
+                    }
+                    b->suppressed_count = -1;
+                }
+            }
+        }
+        active_bucket_count = 0;
+    }
+
     if (audit_fd >= 0) {
         audit_close(audit_fd);
         audit_fd = -1;
@@ -64,175 +283,11 @@ int audit_is_active(void) {
     return audit_fd >= 0;
 }
 
-static struct audit_rule_data *build_base_rule(const char *source_dir) {
-    struct audit_rule_data *rule = audit_rule_create_data();
-    if (!rule) {
-        return NULL;
-    }
-
-    if (audit_rule_syscallbyname_data(rule, "all") < 0) {
-        audit_rule_free_data(rule);
-        return NULL;
-    }
-
-    char dir_filter[PATH_MAX + 16];
-    snprintf(dir_filter, sizeof(dir_filter), "dir=%s", source_dir);
-    if (audit_rule_fieldpair_data(&rule, dir_filter, AUDIT_FILTER_EXIT) < 0) {
-        audit_rule_free_data(rule);
-        return NULL;
-    }
-
-    char perm_filter[] = "perm=rwa";
-    if (audit_rule_fieldpair_data(&rule, perm_filter, AUDIT_FILTER_EXIT) < 0) {
-        audit_rule_free_data(rule);
-        return NULL;
-    }
-
-    char key_filter[128];
-    snprintf(key_filter, sizeof(key_filter), "key=%s", CRED_FUSE_AUDIT_KEY);
-    if (audit_rule_fieldpair_data(&rule, key_filter, AUDIT_FILTER_EXIT) < 0) {
-        audit_rule_free_data(rule);
-        return NULL;
-    }
-
-    return rule;
+int audit_get_fd(void) {
+    return audit_fd;
 }
 
-static void purge_stale_audit_rules(const char *source_dir) {
-    if (audit_fd < 0 || !source_dir) {
-        return;
-    }
-
-    if (audit_request_rules_list_data(audit_fd) <= 0) {
-        return;
-    }
-
-    struct audit_rule_data *to_delete[64];
-    size_t del_count = 0;
-    size_t dir_len = strlen(source_dir);
-    size_t key_len = strlen(CRED_FUSE_AUDIT_KEY);
-
-    for (int iter = 0; iter < 4096; iter++) {
-        struct pollfd pfd = { .fd = audit_fd, .events = POLLIN };
-        if (poll(&pfd, 1, 200) <= 0) {
-            break;
-        }
-
-        struct audit_reply rep;
-        int rc = audit_get_reply(audit_fd, &rep, GET_REPLY_NONBLOCKING, 0);
-        if (rc <= 0) {
-            break;
-        }
-
-        if (rep.type == NLMSG_DONE || rep.type == NLMSG_ERROR) {
-            break;
-        }
-
-        if (rep.type != AUDIT_LIST_RULES || !rep.ruledata) {
-            continue;
-        }
-
-        const struct audit_rule_data *r = rep.ruledata;
-        if ((r->flags & AUDIT_FILTER_MASK) != AUDIT_FILTER_EXIT) {
-            continue;
-        }
-
-        int dir_matches = 0;
-        int key_matches = 0;
-        int has_pid = 0;
-        uint32_t buf_off = 0;
-
-        for (uint32_t i = 0; i < r->field_count && i < AUDIT_MAX_FIELDS; i++) {
-            uint32_t ftype = r->fields[i] & ~AUDIT_OPERATORS;
-            uint32_t fval = r->values[i];
-
-            int is_str = (ftype == AUDIT_DIR || ftype == AUDIT_WATCH ||
-                          ftype == AUDIT_FILTERKEY || ftype == AUDIT_EXE ||
-                          (ftype >= AUDIT_SUBJ_USER && ftype <= AUDIT_SUBJ_CLR) ||
-                          (ftype >= AUDIT_OBJ_USER && ftype <= AUDIT_OBJ_LEV_HIGH));
-            if (is_str) {
-                if (fval > r->buflen || buf_off > r->buflen - fval) {
-                    break;
-                }
-                if (ftype == AUDIT_DIR && fval == dir_len &&
-                    memcmp(r->buf + buf_off, source_dir, dir_len) == 0) {
-                    dir_matches = 1;
-                } else if (ftype == AUDIT_FILTERKEY && fval == key_len &&
-                           memcmp(r->buf + buf_off, CRED_FUSE_AUDIT_KEY, key_len) == 0) {
-                    key_matches = 1;
-                }
-                buf_off += fval;
-            } else if (ftype == AUDIT_PID) {
-                has_pid = 1;
-            }
-        }
-
-        if (dir_matches && (key_matches || (r->action == AUDIT_NEVER && has_pid)) &&
-            del_count < (sizeof(to_delete) / sizeof(to_delete[0]))) {
-            size_t rule_sz = sizeof(*r) + r->buflen;
-            struct audit_rule_data *copy = malloc(rule_sz);
-            if (copy) {
-                memcpy(copy, r, rule_sz);
-                to_delete[del_count++] = copy;
-            }
-        }
-    }
-
-    for (size_t i = 0; i < del_count; i++) {
-        (void)audit_delete_rule_data(audit_fd, to_delete[i],
-                                     to_delete[i]->flags & AUDIT_FILTER_MASK,
-                                     to_delete[i]->action);
-        free(to_delete[i]);
-    }
-}
-
-int manage_audit_rules(const char *source_dir, pid_t daemon_pid, int add) {
-    if (audit_fd < 0) {
-        return -1;
-    }
-
-    if (add) {
-        purge_stale_audit_rules(source_dir);
-    }
-
-    int rc_exclude = 0;
-    int rc_watch = 0;
-
-    struct audit_rule_data *rule_exclude = build_base_rule(source_dir);
-    if (rule_exclude) {
-        char pid_filter[64];
-        snprintf(pid_filter, sizeof(pid_filter), "pid=%d", daemon_pid);
-
-        if (audit_rule_fieldpair_data(&rule_exclude, pid_filter, AUDIT_FILTER_EXIT) == 0) {
-            if (add) {
-                rc_exclude = audit_add_rule_data(audit_fd, rule_exclude, AUDIT_FILTER_EXIT, AUDIT_NEVER);
-            } else {
-                rc_exclude = audit_delete_rule_data(audit_fd, rule_exclude, AUDIT_FILTER_EXIT, AUDIT_NEVER);
-            }
-        }
-        audit_rule_free_data(rule_exclude);
-    }
-
-    struct audit_rule_data *rule_watch = build_base_rule(source_dir);
-    if (rule_watch) {
-        if (add) {
-            rc_watch = audit_add_rule_data(audit_fd, rule_watch, AUDIT_FILTER_EXIT, AUDIT_ALWAYS);
-        } else {
-            rc_watch = audit_delete_rule_data(audit_fd, rule_watch, AUDIT_FILTER_EXIT, AUDIT_ALWAYS);
-        }
-        audit_rule_free_data(rule_watch);
-    }
-
-    return (rc_exclude > 0 && rc_watch > 0) ? 0 : -1;
-}
-
-/*
- * Token bucket rate-limited netlink logger (SEC-04).
- * Limits success events to 20 tokens/sec with a burst allowance of 50.
- * Authorization failures (res == 0) are always logged and never suppressed
- * by high success open rates.
- */
-static int safe_audit_log(const char *msg, int res) {
+static int safe_audit_log_success(const char *msg) {
     if (!msg) {
         return -1;
     }
@@ -243,40 +298,37 @@ static int safe_audit_log(const char *msg, int res) {
         return -1;
     }
 
-    static double tokens = 50.0;
-    static struct timespec last_time = {0, 0};
-    static unsigned int dropped_count = 0;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
 
-    if (last_time.tv_sec == 0 && last_time.tv_nsec == 0) {
-        last_time = now;
+    if (success_last_time.tv_sec == 0 && success_last_time.tv_nsec == 0) {
+        success_last_time = now;
     } else {
-        double elapsed = (now.tv_sec - last_time.tv_sec) +
-                         (now.tv_nsec - last_time.tv_nsec) / 1e9;
+        double elapsed = (now.tv_sec - success_last_time.tv_sec) +
+                         (now.tv_nsec - success_last_time.tv_nsec) / 1e9;
         if (elapsed > 0.0) {
-            tokens += elapsed * 20.0; /* 20 tokens per second */
-            if (tokens > 50.0) {
-                tokens = 50.0;
+            success_tokens += elapsed * 20.0; /* 20 tokens per second */
+            if (success_tokens > 50.0) {
+                success_tokens = 50.0;
             }
-            last_time = now;
+            success_last_time = now;
         }
     }
 
-    if (tokens < 1.0) {
-        dropped_count++;
+    if (success_tokens < 1.0) {
+        success_dropped_count++;
         pthread_mutex_unlock(&audit_lock);
         return -1; /* Rate limited */
     }
 
-    tokens -= 1.0;
+    success_tokens -= 1.0;
 
-    if (dropped_count > 0) {
-        syslog(LOG_WARNING, "safe_audit_log: %u audit events were dropped due to rate limiting", dropped_count);
-        dropped_count = 0;
+    if (success_dropped_count > 0) {
+        syslog(LOG_WARNING, "safe_audit_log: %u audit success events were dropped due to rate limiting", success_dropped_count);
+        success_dropped_count = 0;
     }
 
-    int rc = audit_log_user_message(audit_fd, AUDIT_TRUSTED_APP, msg, NULL, NULL, NULL, res);
+    int rc = audit_log_user_message(audit_fd, AUDIT_TRUSTED_APP, msg, NULL, NULL, NULL, 1);
     int saved_errno = errno;
     pthread_mutex_unlock(&audit_lock);
 
@@ -354,14 +406,17 @@ void audit_log_open_success(const char *mountpoint, const char *path,
         syslog(LOG_WARNING, "audit_log_open_success: audit message truncated");
     }
 
-    safe_audit_log(msg, 1);
+    safe_audit_log_success(msg);
 }
 
 void audit_log_auth_failure(const char *mountpoint, const char *path, const char *filename,
                             uint32_t uid, uint32_t gid, pid_t pid,
                             const char *op, int err) {
-    /* Only audit authorization failures (EACCES / EPERM) to prevent backlog saturation (SEC-04) */
-    if ((err != EACCES && err != EPERM) || audit_fd < 0) {
+    if (err == 0 || err == ENOENT) {
+        return;
+    }
+
+    if (!audit_failure_should_log(uid, err)) {
         return;
     }
 
@@ -385,5 +440,19 @@ void audit_log_auth_failure(const char *mountpoint, const char *path, const char
         syslog(LOG_WARNING, "audit_log_auth_failure: audit message truncated");
     }
 
-    safe_audit_log(msg, 0);
+    pthread_mutex_lock(&audit_lock);
+    if (audit_fd >= 0) {
+        int rc = audit_log_user_message(audit_fd, AUDIT_TRUSTED_APP, msg, NULL, NULL, NULL, 0);
+        if (rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            syslog(LOG_WARNING, "audit_log_auth_failure: audit_log_user_message failed: %s", strerror(errno));
+        }
+    }
+    pthread_mutex_unlock(&audit_lock);
+
+    /* Syslog warning for integrity errors or when kernel audit is unavailable */
+    if (should_syslog_failure(err, audit_fd)) {
+        syslog(LOG_WARNING, "cred-fuse: %s on '%s' failed for uid=%u gid=%u pid=%d: %s (errno %d)",
+               op ? op : "unknown", full_audit_path, uid, gid, pid,
+               err_msg ? err_msg : "unknown", err);
+    }
 }

@@ -12,7 +12,7 @@ load_context "${BINARY_DIR}"
 rm -rf "${WORKDIR}/source"/*
 
 echo -n "valid-secret" > "${WORKDIR}/valid.txt"
-rsa_encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
 rm -f "${WORKDIR}/valid.txt"
 
 python3 -c "

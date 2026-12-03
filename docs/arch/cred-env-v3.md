@@ -62,7 +62,7 @@ The encryption pipeline runs offline without requiring hardware TPM access:
      where $Z_i$ is the 32-byte $X$-coordinate of the resulting curve point.
 3. **Recipient Digest**:
    Compute a composite SHA-256 hash over all recipient descriptors:
-   $$\text{recips\_digest} = \text{SHA-256}\left(\bigoplus_{i=0}^{N-1} (\text{key\_id}_i \parallel E_i)\right)$$
+   $$\text{recips\_digest} = \text{SHA-256}\left(\mathop{\Vert}_{i=0}^{N-1} (\text{key\_id}_i \parallel E_i)\right)$$
 4. **Canonical Additional Authenticated Data (AAD)**:
    Construct the AAD string binding the envelope metadata, mount path, and DAC mode:
    $$\text{AAD} = \text{"CRED\_ENV"} \parallel \text{version} \parallel \text{recipient\_count} \parallel \text{recips\_digest} \parallel \text{iv} \parallel \text{ciphertext\_len} \parallel (\text{rel\_path} \mathbin{:} \text{octal\_mode})$$

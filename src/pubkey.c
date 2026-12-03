@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 
 #include "pubkey.h"
+#include "path_safety.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,7 +68,17 @@ int get_ecc_pubkey_key_id(EVP_PKEY *pkey, uint8_t key_id_out[32]) {
 
 EVP_PKEY *load_ecc_pubkey_evp(const char *path, int require_secure_perms,
                               uint8_t point_out[TPM2_ECC256_POINT_BYTES]) {
-    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    int fd;
+    if (require_secure_perms) {
+        fd = open_no_symlinks(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0 && errno == ELOOP) {
+            syslog(LOG_ERR, "load_ecc_pubkey_evp: %s contains symbolic links", path);
+            fprintf(stderr, "Error: tpm_pubkey %s must not contain any symbolic links.\n", path);
+            return NULL;
+        }
+    } else {
+        fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    }
     if (fd < 0) {
         syslog(LOG_ERR, "load_ecc_pubkey_evp: Failed to open %s: %s", path, strerror(errno));
         fprintf(stderr, "Error: Failed to open public key %s: %s\n", path, strerror(errno));
