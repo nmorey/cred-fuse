@@ -343,7 +343,17 @@ static void cred_ll_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
 /* 4. READ: Secure low-level zero-copy data reply directly from our mlocked buffer */
 static void cred_ll_read(fuse_req_t req, fuse_ino_t ino __attribute__((unused)),
 			 size_t size, off_t off, struct fuse_file_info *fi) {
+    if (!is_allowed_caller(req)) {
+        fuse_reply_err(req, EACCES);
+        return;
+    }
+
     cred_session_t session = cred_session_from_fh(fi->fh);
+    if (!session) {
+        reply_err_and_audit(req, EBADF, "read", ino, NULL);
+        return;
+    }
+
     const void *data = NULL;
     size_t len = 0;
 
