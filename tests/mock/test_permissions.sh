@@ -21,7 +21,8 @@ encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/perms.enc" 0400
 encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/valid.enc" 0644
 
 # write_perms.enc: 777 (should be rejected as group- and world-writable)
-encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/write_perms.enc" 0777
+encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/write_perms.enc" 0644
+chmod 0777 "${WORKDIR}/source/write_perms.enc"
 
 # suid_perms.enc: 4755
 encrypt_cred "${WORKDIR}/valid.txt" "${WORKDIR}/source/suid_perms.enc" 04700

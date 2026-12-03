@@ -74,6 +74,17 @@ fi
 rm -f "${WORKDIR}/source/set_mode.enc" "${WORKDIR}/plain_sec02.txt"
 echo "TEST: cred-encrypt --set-mode: Success"
 
+echo "Testing cred-encrypt rejection of writable modes..."
+if "${CRED_ENCRYPT}" -k "${WORKDIR}/tpm_pub.pem" -p "bad_mode.enc" -m 0666 -s -i "${WORKDIR}/plain_sec01.txt" -o "${WORKDIR}/source/bad_mode.enc" >/dev/null 2>&1; then
+    echo "ERROR: cred-encrypt accepted world-writable mode 0666"
+    exit 1
+fi
+if "${CRED_ENCRYPT}" -k "${WORKDIR}/tpm_pub.pem" -p "bad_mode.enc" -m 0664 -s -i "${WORKDIR}/plain_sec01.txt" -o "${WORKDIR}/source/bad_mode.enc" >/dev/null 2>&1; then
+    echo "ERROR: cred-encrypt accepted group-writable mode 0664"
+    exit 1
+fi
+echo "TEST: cred-encrypt rejection of writable modes: Success"
+
 # 2. Create tampered and swapped envelopes
 python3 -c "
 with open('${WORKDIR}/source/gcm_test.enc', 'rb') as f:

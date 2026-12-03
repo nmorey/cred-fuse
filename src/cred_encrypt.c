@@ -182,6 +182,11 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    if ((mode & (S_IWGRP | S_IWOTH)) != 0) {
+        fprintf(stderr, "Error: Mode 0%o is insecure: group- and world-writable modes are forbidden.\n", (unsigned int)mode);
+        return 1;
+    }
+
     EVP_PKEY *pkeys[CRED_ENV_MAX_RECIPIENTS] = {0};
     for (size_t i = 0; i < num_pubkeys; i++) {
         pkeys[i] = load_ecc_pubkey_evp(pubkey_paths[i], 0, NULL);

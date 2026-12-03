@@ -73,4 +73,19 @@ if echo -n "secret-trunc" | "${ENCRYPT_BIN}" -k "${WORKDIR}/tpm_pub.pem" -p "pip
 fi
 echo "TEST: Truncated stream rejection: Success"
 
+echo "=== 7. Writable Mode Rejection ==="
+if echo -n "test" | "${ENCRYPT_BIN}" -k "${WORKDIR}/tpm_pub.pem" -p "pipe/writable" -m 0666 >/dev/null 2>&1; then
+    echo "ERROR: cred-encrypt accepted world-writable mode 0666"
+    exit 1
+fi
+if echo -n "test" | "${ENCRYPT_BIN}" -k "${WORKDIR}/tpm_pub.pem" -p "pipe/writable" -m 0664 >/dev/null 2>&1; then
+    echo "ERROR: cred-encrypt accepted group-writable mode 0664"
+    exit 1
+fi
+if echo -n "test" | "${ENCRYPT_BIN}" -k "${WORKDIR}/tpm_pub.pem" -p "pipe/writable" -m 0777 >/dev/null 2>&1; then
+    echo "ERROR: cred-encrypt accepted world-writable mode 0777"
+    exit 1
+fi
+echo "TEST: Insecure writable mode rejection: Success"
+
 echo "ALL PIPELINE TESTS PASSED."
