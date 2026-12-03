@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
-project(cred-fuse VERSION 3.0 LANGUAGES C)
+project(cred-fuse VERSION 4.0 LANGUAGES C)
 
 # Verify project version matches cred-fuse.spec
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/cred-fuse.spec")
