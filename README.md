@@ -184,11 +184,12 @@ cred-decrypt -c 0x81010002 -k /path/to/my_pubkey.pem -p "services/db.cred" -m 04
 
 ```bash
 mount.cred-fuse <source_dir> <mountpoint> \
-  -o ro,default_permissions,tpm_handle=0x81010002,tpm_pubkey=/etc/cred-fuse/tpm_pubkey.pem
+  -o ro,default_permissions,allow_other,tpm_handle=0x81010002,tpm_pubkey=/etc/cred-fuse/tpm_pubkey.pem
 ```
 
 Options:
 - `ro,default_permissions`: Mandatory FUSE options enforcing read-only access and kernel VFS DAC checks.
+- `allow_other`: Required for system services (UID < 1000) to access their credentials on the mount. Kernel VFS DAC checks (`default_permissions`) and daemon authorization enforce per-file access control. Omitting `allow_other` intentionally restricts the mount exclusively to root (useful for administrative break-glass recovery).
 - `tpm_handle=<hex>`: Persistent TPM 2.0 handle holding the ECC P-256 decryption key (e.g. `0x81010002`).
 - `tpm_pubkey=<path>`: Pinned public key used to verify the TPM key identity on startup.
 - `tcti=<spec>`: (Optional) TCTI backend string, e.g. `device:/dev/tpmrm0` (default: `device:/dev/tpmrm0`).
