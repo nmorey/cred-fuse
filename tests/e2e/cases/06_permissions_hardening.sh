@@ -91,4 +91,16 @@ if ls "${MOUNT_DIR}/bad_dir" 2>/dev/null; then
     exit 1
 fi
 
+# 8. Rejection of un-allowlisted mount options (rootmode=0777, user_id=100, unknown_opt)
+MNT_FAKE="${TMP_DIR}/fake_mount"
+mkdir -p "$MNT_FAKE"
+for unk_opt in rootmode=0777 user_id=100 auto_unmount bogus_option; do
+    if mount.cred-fuse "$SOURCE_DIR" "$MNT_FAKE" -o "ro,default_permissions,${unk_opt},tpm_handle=${TPM_HANDLE},tpm_pubkey=${PUBKEY_FILE}" 2>/dev/null; then
+        echo "FAIL: mount.cred-fuse accepted un-allowlisted mount option '${unk_opt}'!" >&2
+        umount "$MNT_FAKE" 2>/dev/null || true
+        exit 1
+    fi
+done
+rmdir "$MNT_FAKE"
+
 echo "  -> [Case 06] PASS"

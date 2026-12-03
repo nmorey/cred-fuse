@@ -74,12 +74,14 @@ enum {
     KEY_RO,
     KEY_DEFAULT_PERMISSIONS,
     KEY_FORBIDDEN_MOUNT_OPT,
+    KEY_ALLOWED_MOUNT_OPT,
     KEY_VERSION,
     KEY_HELP,
 };
 
 static int is_ro = 0;
 static int has_default_permissions = 0;
+static int nonopt_count = 0;
 int mlockall_active = 0;
 
 static void print_usage(const char *prog) {
@@ -115,6 +117,17 @@ static const struct fuse_opt cred_opts[] = {
     { "max_threads=%d", offsetof(struct cred_fuse_opts, max_threads), 0 },
     FUSE_OPT_KEY("ro", KEY_RO),
     FUSE_OPT_KEY("default_permissions", KEY_DEFAULT_PERMISSIONS),
+    FUSE_OPT_KEY("allow_other", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("nosuid", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("nodev", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("noexec", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("clone_fd", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("fsname=%s", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("subtype=%s", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("-f", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("--foreground", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("-s", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("--singlethread", KEY_ALLOWED_MOUNT_OPT),
     FUSE_OPT_KEY("rw", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("suid", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("dev", KEY_FORBIDDEN_MOUNT_OPT),
@@ -126,6 +139,9 @@ static const struct fuse_opt cred_opts[] = {
 #ifndef CRED_FUSE_INSECURE_TEST_BUILD
     FUSE_OPT_KEY("-d", KEY_FORBIDDEN_MOUNT_OPT),
     FUSE_OPT_KEY("debug", KEY_FORBIDDEN_MOUNT_OPT),
+#else
+    FUSE_OPT_KEY("-d", KEY_ALLOWED_MOUNT_OPT),
+    FUSE_OPT_KEY("debug", KEY_ALLOWED_MOUNT_OPT),
 #endif
     FUSE_OPT_END
 };
@@ -159,11 +175,29 @@ static int opt_proc(void *data, const char *arg, int key, struct fuse_args *outa
         return 1; /* Keep 'default_permissions' for FUSE mount logic */
     }
 
-    if (key == FUSE_OPT_KEY_NONOPT && global_opts.source_dir == NULL) {
-        global_opts.source_dir = strdup(arg);
-        return 0; /* Consume the first non-option argument as source_dir */
+    if (key == KEY_ALLOWED_MOUNT_OPT) {
+        return 1; /* Keep allowed options for libfuse */
     }
-    return 1; /* Keep other arguments (like the mountpoint) */
+
+    if (key == FUSE_OPT_KEY_NONOPT) {
+        nonopt_count++;
+        if (nonopt_count == 1 && global_opts.source_dir == NULL) {
+            global_opts.source_dir = strdup(arg);
+            return 0; /* Consume the first non-option argument as source_dir */
+        }
+        if (nonopt_count == 2) {
+            return 1; /* Keep the second non-option argument as mountpoint */
+        }
+        fprintf(stderr, "Error: Unexpected positional argument '%s'.\n", arg);
+        return -1;
+    }
+
+    if (key == FUSE_OPT_KEY_OPT) {
+        fprintf(stderr, "Error: Unknown or unsupported mount option '%s'.\n", arg);
+        return -1;
+    }
+
+    return 1;
 }
 
 static inline int is_allowed_caller(fuse_req_t req) {
