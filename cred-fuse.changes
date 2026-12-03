@@ -24,6 +24,9 @@ Mon Nov 30 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
     - Sanitize process environment at startup via clearenv() across
       mount.cred-fuse, cred-decrypt, and cred-encrypt, zeroizing environment
       strings in memory
+    - Sandbox worker process via libseccomp denylist blocking
+      open_by_handle_at, name_to_handle_at, ptrace, and mount/namespace
+      manipulation syscalls, and enforce PR_SET_MDWE (W^X memory protection)
   - TPM Subsystem & TCTI Hardening:
     - Drop support for the tabrmd TCTI backend in favor of the in-kernel TPM
       resource manager (device:/dev/tpmrm*) and remove the foreground
@@ -42,6 +45,8 @@ Mon Nov 30 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
       and public key export
     - Add offline -I/--inspect mode to cred-decrypt to inspect envelope
       headers, payload sizes, and recipient key IDs without TPM access
+    - Unify envelope inspection in cred-decrypt via inspect_envelope_v3
+    - Reject group- and world-writable permission modes in cred-encrypt
     - Make public key pinning (-k/--pubkey) mandatory in cred-decrypt
     - Silence libtss2 internal stderr diagnostics during CLI execution
   - Filesystem & Option Hardening:
@@ -49,7 +54,12 @@ Mon Nov 30 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
     - Enforce per-UID session quotas to protect locked memory against DoS
     - Deepen backing store and session modules with encapsulated lifecycles
     - Map envelope and crypto decryption errors to EBADMSG
-    - Rate-limit security authorization failure audit log events
+    - Deduplicate audit failure events per (UID, ERR) with background
+      flush worker and syslog fallback for integrity failures
+    - Enforce strict openat2 resolution (RESOLVE_NO_SYMLINKS) on source_dir
+      and tpm_pubkey, deriving canonical paths via /proc/self/fd
+    - Enforce strict mount option allowlisting, rejecting unknown options
+    - Enforce caller validation and handle checks on FUSE read
     - Add max_threads option to bound concurrent TPM worker threads
     - Enforce maximum upper bound ceiling (65536) on max_open_files
     - Add O_NOCTTY to openat2 open_how flags
@@ -63,6 +73,7 @@ Mon Nov 30 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
       CRED_FUSE_INSECURE_TEST_BUILD
     - Add compiler warnings and runtime syslog/stderr security banners when
       insecure test macros are enabled
+    - Add libseccomp dependency to packaging and CI workflows
 
 -------------------------------------------------------------------
 Mon Nov 16 12:00:00 UTC 2026 - Nicolas Morey <nicolas.morey@suse.com>
