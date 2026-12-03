@@ -220,6 +220,7 @@ For detailed architectural diagrams, process isolation models, and cryptographic
 - OpenSSL >= 3.0 (`libcrypto`)
 - TPM2 TSS software stack (`libtss2-esys`, `libtss2-mu`, `libtss2-rc`, `libtss2-tctildr`, `libtss2-tcti-device`)
 - Linux Audit (`audit-devel` / `libaudit`)
+- libseccomp (`libseccomp-devel` / `libseccomp-dev`)
 
 ### Build Release
 ```bash

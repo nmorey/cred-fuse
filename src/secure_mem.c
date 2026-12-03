@@ -47,6 +47,12 @@ void *malloc_mlock(size_t size) {
             errno = saved_errno;
             return NULL;
         }
+#ifdef MADV_DONTDUMP
+        (void)madvise(ptr, aligned_size, MADV_DONTDUMP);
+#endif
+#ifdef MADV_WIPEONFORK
+        (void)madvise(ptr, aligned_size, MADV_WIPEONFORK);
+#endif
         memset(ptr, 0, aligned_size);
     } else {
         ptr = malloc(size);

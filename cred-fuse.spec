@@ -35,6 +35,7 @@ BuildRequires:  pkgconfig(tss2-mu)
 BuildRequires:  pkgconfig(tss2-rc)
 BuildRequires:  pkgconfig(tss2-tctildr)
 BuildRequires:  audit-devel
+BuildRequires:  pkgconfig(libseccomp)
 Requires:       fuse3
 Requires:       libtss2-tcti-device0
 # Selftests requirements

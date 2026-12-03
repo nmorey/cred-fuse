@@ -56,6 +56,7 @@
 #include "inode.h"
 #include "backing_store.h"
 #include "cred_session.h"
+#include "sandbox.h"
 
 #ifndef CRED_FUSE_VERSION
 #error "CRED_FUSE_VERSION must be defined"
@@ -1025,6 +1026,15 @@ int main(int argc, char *argv[]) {
 
     if (drop_privileges() != 0) {
         syslog(LOG_ERR, "Worker failed to drop privileges, terminating.");
+        cleanup_inodes();
+        tpm_cleanup();
+        shutdown_audit_system();
+        closelog();
+        _exit(1);
+    }
+
+    if (sandbox_worker_apply() != 0) {
+        syslog(LOG_ERR, "Worker failed to apply security sandbox, terminating.");
         cleanup_inodes();
         tpm_cleanup();
         shutdown_audit_system();

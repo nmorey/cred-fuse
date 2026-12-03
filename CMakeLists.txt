@@ -32,6 +32,9 @@ pkg_check_modules(TSS2_MU REQUIRED tss2-mu)
 # libaudit for security audit logging and rules
 pkg_check_modules(LIBAUDIT REQUIRED audit)
 
+# libseccomp for worker syscall sandboxing
+pkg_check_modules(LIBSECCOMP REQUIRED libseccomp)
+
 file(GLOB ENVELOPE_SOURCES CONFIGURE_DEPENDS "src/envelope*.c")
 
 add_executable(mount.cred-fuse
@@ -44,6 +47,7 @@ add_executable(mount.cred-fuse
     src/backing_store.c
     src/audit.c
     src/audit_rules.c
+    src/sandbox.c
     ${ENVELOPE_SOURCES}
 )
 
@@ -52,6 +56,7 @@ target_include_directories(mount.cred-fuse PRIVATE
     ${OPENSSL_INCLUDE_DIR}
     ${TSS2_INCLUDE_DIRS}
     ${LIBAUDIT_INCLUDE_DIRS}
+    ${LIBSECCOMP_INCLUDE_DIRS}
 )
 
 target_link_libraries(mount.cred-fuse PRIVATE
@@ -59,6 +64,7 @@ target_link_libraries(mount.cred-fuse PRIVATE
     OpenSSL::Crypto
     ${TSS2_LIBRARIES}
     ${LIBAUDIT_LIBRARIES}
+    ${LIBSECCOMP_LIBRARIES}
 )
 
 add_executable(cred-encrypt
@@ -126,6 +132,11 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
     target_include_directories(test_audit PRIVATE src ${LIBAUDIT_INCLUDE_DIRS})
     target_link_libraries(test_audit PRIVATE ${LIBAUDIT_LIBRARIES} pthread)
     add_test(NAME test_audit COMMAND test_audit)
+
+    add_executable(test_sandbox tests/mock/test_sandbox.c src/sandbox.c)
+    target_include_directories(test_sandbox PRIVATE src ${LIBSECCOMP_INCLUDE_DIRS})
+    target_link_libraries(test_sandbox PRIVATE ${LIBSECCOMP_LIBRARIES})
+    add_test(NAME test_sandbox COMMAND test_sandbox)
 
     add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(test_setup PROPERTIES FIXTURES_SETUP tpm_fuse_fixture)
