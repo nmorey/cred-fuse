@@ -220,7 +220,7 @@ When modifying or extending `cred-fuse`, the following invariants **must never b
 ## 7. Concurrency & Threading Model
 
 * **FUSE Event Loop**: `mount.cred-fuse` uses `fuse_session_loop_mt` (multi-threaded lowlevel FUSE event loop).
-* **TPM Hardware Serialization**: The TPM adapter (`tpm_esys.c`) serializes hardware TPM operations via an internal mutex. Because TPM crypto is only invoked during `open()`, steady-state `read()` calls run fully concurrently across threads with zero lock contention.
+* **TPM Hardware Serialization**: Hardware TPM operations are serialized by the in-kernel TPM Resource Manager (`/dev/tpmrm0`), with thread concurrency bounded by `max_threads` (default: 5). Because TPM crypto is only invoked during `open()`, steady-state `read()` calls run fully concurrently across threads with zero lock contention.
 * **Session Lifetime**: Once opened, a `cred_session_t` is immutable and bound to `fi->fh`. Concurrent `read()` calls on the same file descriptor can read simultaneously without copying.
 * **Inode Table**: Inode lookups and generational identity checks are protected by a dedicated mutex in `src/inode.c`.
 
