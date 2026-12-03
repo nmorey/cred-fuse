@@ -49,6 +49,7 @@ add_executable(mount.cred-fuse
     src/audit_rules.c
     src/sandbox.c
     src/path_safety.c
+    src/mount_identity.c
     ${ENVELOPE_SOURCES}
 )
 
@@ -144,6 +145,10 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
     add_executable(test_path_safety tests/mock/test_path_safety.c src/path_safety.c)
     target_include_directories(test_path_safety PRIVATE src)
     add_test(NAME test_path_safety COMMAND test_path_safety)
+
+    add_executable(test_mount_identity tests/mock/test_mount_identity.c src/mount_identity.c)
+    target_include_directories(test_mount_identity PRIVATE src)
+    add_test(NAME test_mount_identity COMMAND test_mount_identity)
 
     add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(test_setup PROPERTIES FIXTURES_SETUP tpm_fuse_fixture)

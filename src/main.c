@@ -58,6 +58,7 @@
 #include "cred_session.h"
 #include "sandbox.h"
 #include "path_safety.h"
+#include "mount_identity.h"
 
 #ifndef CRED_FUSE_VERSION
 #error "CRED_FUSE_VERSION must be defined"
@@ -83,6 +84,11 @@ static int is_ro = 0;
 static int has_default_permissions = 0;
 static int nonopt_count = 0;
 int mlockall_active = 0;
+
+/* Mount identity captured after fuse_session_mount(); the supervisor uses it to
+ * avoid path-based unmounting once /srv/credentials has been detached or
+ * replaced by a newer mount. */
+static struct mount_identity g_mount_identity;
 
 static void print_usage(const char *prog) {
     printf("Usage: %s <source_dir> <mountpoint> -o tpm_handle=<hex>,tpm_pubkey=<path> [options]\n\n"
@@ -922,6 +928,15 @@ int main(int argc, char *argv[]) {
         goto err_signal;
     }
 
+    /*
+     * Record the mounted FUSE root's identity from /proc/self/mountinfo.
+     * fuse_session_unmount() unmounts by pathname; if a consumer keeps a bind
+     * mount from this FUSE instance alive across a lazy unmount/restart, a
+     * later path lookup may refer to a newer mount. The supervisor must not
+     * unmount that newer mount.
+     */
+    (void)mount_identity_capture(global_opts.mountpoint, &g_mount_identity);
+
     /* Handle standard daemonization background fork */
     fuse_daemonize(opts.foreground);
     openlog("mount.cred-fuse", LOG_PID | (opts.foreground ? LOG_PERROR : 0), LOG_DAEMON);
@@ -1012,10 +1027,16 @@ int main(int argc, char *argv[]) {
             shutdown_audit_system();
         }
 
-        closelog();
-        fuse_session_unmount(se);
+        if (mount_identity_matches(global_opts.mountpoint, &g_mount_identity)) {
+            fuse_session_unmount(se);
+        } else {
+            syslog(LOG_WARNING,
+                   "Mountpoint %s no longer refers to this FUSE instance; leaving the current mount untouched",
+                   global_opts.mountpoint);
+        }
         fuse_remove_signal_handlers(se);
         fuse_session_destroy(se);
+        closelog();
 
         free(opts.mountpoint);
         cred_session_mgr_cleanup();
