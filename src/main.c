@@ -176,7 +176,7 @@ static inline int is_allowed_caller(fuse_req_t req) {
 }
 
 static void reply_err_and_audit(fuse_req_t req, int err, const char *op, fuse_ino_t ino, const char *filename) {
-    if ((err == EACCES || err == EPERM) && audit_is_active()) {
+    if (err != 0 && err != ENOENT) {
         const struct fuse_ctx *ctx = fuse_req_ctx(req);
         char *path = NULL;
 

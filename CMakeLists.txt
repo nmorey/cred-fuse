@@ -43,6 +43,7 @@ add_executable(mount.cred-fuse
     src/inode.c
     src/backing_store.c
     src/audit.c
+    src/audit_rules.c
     ${ENVELOPE_SOURCES}
 )
 
@@ -120,6 +121,11 @@ if(CRED_FUSE_INSECURE_TEST_BUILD)
     target_link_libraries(test_cred_session PRIVATE OpenSSL::Crypto)
     target_compile_definitions(test_cred_session PRIVATE CRED_FUSE_ENABLE_SWTPM=1 CRED_FUSE_INSECURE_TEST_BUILD=1)
     add_test(NAME test_cred_session COMMAND test_cred_session)
+
+    add_executable(test_audit tests/mock/test_audit.c src/audit.c)
+    target_include_directories(test_audit PRIVATE src ${LIBAUDIT_INCLUDE_DIRS})
+    target_link_libraries(test_audit PRIVATE ${LIBAUDIT_LIBRARIES} pthread)
+    add_test(NAME test_audit COMMAND test_audit)
 
     add_test(NAME test_setup COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/mock/test_setup.sh ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(test_setup PROPERTIES FIXTURES_SETUP tpm_fuse_fixture)
