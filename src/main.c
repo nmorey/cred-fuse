@@ -940,11 +940,17 @@ int main(int argc, char *argv[]) {
         }
 
         /* Initialize dedicated audit connection in supervisor for kernel rule management */
+        int audit_rules_installed = 0;
         init_audit_system();
         if (audit_is_active()) {
-            if (manage_audit_rules(global_opts.source_dir, worker_pid, 1) != 0) {
-                syslog(LOG_WARNING, "Warning: Failed to install kernel audit rules for %s", global_opts.source_dir);
+            if (manage_audit_rules(global_opts.source_dir, worker_pid, 1) == 0) {
+                audit_rules_installed = 1;
+            } else {
+                syslog(LOG_WARNING, "Warning: Failed to install kernel audit watch rules for %s (%s); relying on daemon syslog",
+                       global_opts.source_dir, strerror(errno));
             }
+        } else {
+            syslog(LOG_NOTICE, "Kernel audit subsystem unavailable; store file watches not installed, relying on daemon syslog");
         }
 
         int status = 0;
@@ -956,7 +962,9 @@ int main(int argc, char *argv[]) {
         }
 
         if (audit_is_active()) {
-            manage_audit_rules(global_opts.source_dir, worker_pid, 0);
+            if (audit_rules_installed) {
+                manage_audit_rules(global_opts.source_dir, worker_pid, 0);
+            }
             shutdown_audit_system();
         }
 
